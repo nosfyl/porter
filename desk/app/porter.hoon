@@ -18,12 +18,19 @@
 ::    DELETE /apps/porter/api/job/<id>
 ::    POST   /apps/porter/api/tool/<off|dm|all>    <- {name}, where it may be used
 ::    POST   /apps/porter/api/skill/<name>         <- {when, text, reach}, or DELETE
+::    POST   /apps/porter/api/plan/<id|new>        <- {ship, text, ask, days, at} or
+::                                                 {ship, text, ask, once}, or DELETE
+::    POST   /apps/porter/api/fact/<id|new>        <- {in, text}, or DELETE
+::    POST   /apps/porter/api/alerts/<ship|off>    who hears when something's wrong
 ::
 ::  the worker, with "authorization: Bearer <key>":
-::    POST   /porter/poll       <- {model, tools: [{name, about}]}
+::    POST   /porter/poll       <- {model, tools: [{name, about}], zone, watch}
 ::                              -> a job, or 204 after a while
 ::    POST   /porter/step/<id>  <- {use}, what it's using now. 410 if the job is gone
 ::    POST   /porter/done/<id>  <- {text, story, tokens, model} or {error}
+::
+::    POST   /porter/act/<id>   <- {do, ..}, a plan or a fact, from inside a job
+::    POST   /porter/alerts     <- {now: {key: text}}, all that's wrong right now
 ::
 ::  tools run beside the model; we only say which of them a job may use. skills
 ::  are instructions, kept here, that the model reads when one fits the job.
@@ -33,7 +40,7 @@
 ::
 /+  default-agent, dbug, server, fresh
 |%
-+$  versioned-state  $%(state-0 state-1 state-2)
++$  versioned-state  $%(state-0 state-1 state-2 state-3)
 +$  turn-of  [who=?(%user %assistant) text=@t]
 +$  job
   $:  id=@ud
@@ -46,11 +53,57 @@
       taken=(unit @da)
       tries=@ud
       used=(list @t)            ::  tools and skills so far, newest first
+      pics=(list @t)            ::  addresses of pictures that came with it
   ==
+::  a plan comes round at a time of day in the worker's time zone, or just once.
+::  days count from sunday, at is minutes. asked of the model, or said as it is
+::
++$  rule   [days=(list @ud) at=@ud]
++$  plan   [=ship text=@t ask=? rule=(unit rule) next=@da]
+::  what it's been asked to remember, for one place, or for all dms if in is ''
+::
++$  fact   [in=@t text=@t]
 +$  entry  [=ship in=@t came=@da took=@dr tokens=@ud bad=@t used=(list @t)]
 +$  reach  ?(%off %dm %all)     ::  nowhere, in dms, or in channels as well
 +$  skill  [when=@t text=@t =reach]
 +$  conf   [prompt=@t max=@ud keep=@ud]
++$  state-3
+  $:  %3
+      allow=(set ship)
+      open=_&
+      rooms=_&                             ::  answer mentions in channels too
+      key=(unit @uvI)           ::  hash of the worker's key
+      =conf
+      chats=(map @t (list turn-of))        ::  by ship or channel, newest first
+      jobs=(list job)                      ::  oldest first
+      log=(list entry)                     ::  newest first, never what was said
+      knocks=(map ship [n=@ud last=@da])   ::  ships that aren't on the list
+      heard=(list @t)                      ::  messages already dealt with
+      seen=@da                             ::  the worker's last sign of life
+      model=@t
+      held=(unit @ta)                      ::  the worker's open request
+      next=_1
+      last=@da                             ::  when we last sent, for unique ids
+      kits=(list [name=@t about=@t])       ::  what the worker says it has
+      tools=(map @t reach)                 ::  off unless it's in here
+      skills=(map @t skill)
+      zone=(list [from=@da off=@ud])       ::  minutes from utc plus a day, by date
+      plans=(map @ud plan)
+      wake=(unit @da)                      ::  the timer for the next plan
+      facts=(map @ud fact)
+      recent=(map @t [at=@da pics=(list @t)])  ::  pictures to ask more about
+      watch=_|                             ::  the worker looks out for trouble
+      alert=(unit ship)                    ::  who hears about it
+      wrong=(map @t @t)                    ::  what's wrong now
+      gone=(unit @da)                      ::  the timer that misses the worker
+      lost=_|
+  ==
+::  before plans
+::
++$  job-2
+  $:  id=@ud  =ship  in=@t  text=@t  msg=@t  top=(unit @t)
+      came=@da  taken=(unit @da)  tries=@ud  used=(list @t)
+  ==
 +$  state-2
   $:  %2
       allow=(set ship)
@@ -59,7 +112,7 @@
       key=(unit @uvI)           ::  hash of the worker's key
       =conf
       chats=(map @t (list turn-of))        ::  by ship or channel, newest first
-      jobs=(list job)                      ::  oldest first
+      jobs=(list job-2)                     ::  oldest first
       log=(list entry)                     ::  newest first, never what was said
       knocks=(map ship [n=@ud last=@da])   ::  ships that aren't on the list
       heard=(list @t)                      ::  messages already dealt with
@@ -120,6 +173,7 @@
 ++  max-text   8.000
 ++  max-wait   5
 ++  max-tries  3
+++  quiet      ~m20
 ++  first-conf
   ^-  conf
   :+  'You are a helpful assistant in a chat app. Answer plainly and keep it short unless asked for more.'
@@ -127,7 +181,7 @@
   12
 --
 %-  agent:dbug
-=|  state-2
+=|  state-3
 =*  state  -
 ^-  agent:gall
 =<
@@ -162,12 +216,22 @@
     ==
   =?  was  ?=(%1 -.was)
     :*  %2  allow.was  open.was  rooms.was  key.was  conf.was  chats.was
-        (turn jobs.was |=(j=job-1 `job`[id.j ship.j in.j text.j msg.j top.j came.j taken.j tries.j ~]))
+        (turn jobs.was |=(j=job-1 `job-2`[id.j ship.j in.j text.j msg.j top.j came.j taken.j tries.j ~]))
         (turn log.was |=(e=entry-1 `entry`[ship.e in.e came.e took.e tokens.e bad.e ~]))
         knocks.was  heard.was  seen.was  model.was  held.was  next.was  last.was
         ~  ~  ~
     ==
-  ?>  ?=(%2 -.was)
+  =?  was  ?=(%2 -.was)
+    =/  new=state-3  *state-3
+    %=  new
+      allow  allow.was  open  open.was  rooms  rooms.was  key  key.was
+      conf  conf.was  chats  chats.was  log  log.was  knocks  knocks.was
+      heard  heard.was  seen  seen.was  model  model.was  held  held.was
+      next  next.was  last  last.was  kits  kits.was  tools  tools.was
+      skills  skills.was
+      jobs  (turn jobs.was |=(j=job-2 `job`[id.j ship.j in.j text.j msg.j top.j came.j taken.j tries.j used.j ~]))
+    ==
+  ?>  ?=(%3 -.was)
   =.  state  was
   =^  cards  state  abet:listen:cor
   [cards this]
@@ -223,6 +287,14 @@
     ?.  =(held `i.t.wire)  `this
     :_  this(held ~)
     (give-simple-payload:app:server i.t.wire [[204 ~] ~])
+  ::
+      [%plan ~]
+    =^  cards  state  abet:ring:cor
+    [cards this]
+  ::
+      [%gone ~]
+    =^  cards  state  abet:miss:cor
+    [cards this]
   ==
 ++  on-peek   on-peek:def
 ++  on-fail   on-fail:def
@@ -275,7 +347,7 @@
     ::  a bot's author is more than a name, and we don't talk to bots
     ::
     ?.  =(whom (ident (get json 'author')))  cor
-    (take-message u.who '' id top (story-text (get json 'content')))
+    (take-message u.who '' id top (story-text (get json 'content')) (story-pics (get json 'content')))
   ?^  add=(get res 'add')
     (say msg ~ (get add 'essay'))
   =/  reply  (get res 'reply')
@@ -309,7 +381,7 @@
     ?:  (lth sent (sub now.bowl ~m15))  cor
     =/  text  (mention (story-text (get json 'content')))
     ?~  text  cor
-    (take-message u.who in id top u.text)
+    (take-message u.who in id top u.text (story-pics (get json 'content')))
   ?^  set=(get res 'set')
     (say id ~ (get set 'essay'))
   =/  reply  (get res 'reply')
@@ -330,7 +402,7 @@
   `(trim-text (crip (slag (lent us) tap)))
 ::
 ++  take-message
-  |=  [who=ship in=@t id=@t top=(unit @t) text=@t]
+  |=  [who=ship in=@t id=@t top=(unit @t) text=@t pics=(list @t)]
   ^+  cor
   =/  mark  (cat 3 in id)
   ?:  (lien heard |=(h=@t =(h mark)))  cor
@@ -348,11 +420,12 @@
     (send who in (spot in id top) (plain 'Yes?'))
   ?:  =('/new' text)
     =.  chats  (~(del by chats) (place who in))
+    =.  recent  (~(del by recent) (place who in))
     (send who in (spot in id top) (plain 'Starting over.'))
   =/  waiting  (lent (skim jobs |=(j=job =(ship.j who))))
   ?:  (gte waiting max-wait)
     (send who in (spot in id top) (plain 'I still have five of your messages to answer. Try again after those.'))
-  =/  =job  [next who in text id top now.bowl ~ 0 ~]
+  =/  =job  [next who in text id top now.bowl ~ 0 ~ pics]
   =.  next  +(next)
   =.  jobs  (snoc jobs job)
   =?  cor  &(=(0 waiting) !online)
@@ -450,6 +523,7 @@
 ++  eyes
   |=  [=job on=?]
   ^+  cor
+  ?:  =('' msg.job)  cor
   =,  enjs:format
   =/  me  (ship-json our.bowl)
   ?:  =('' in.job)
@@ -490,6 +564,11 @@
     |=  [who=@t text=@t]
     (pairs ~[role+s+who content+s+text])
   =/  said  (flop (scag keep.conf (~(gut by chats) (place ship.job in.job) ~)))
+  =/  spot=@t  (place ship.job in.job)
+  =/  old  (~(get by recent) spot)
+  =/  pics=(list @t)
+    ?:  |(?=(^ pics.job) ?=(~ old))  pics.job
+    ?:((gth (sub now.bowl (min now.bowl at.u.old)) ~m5) ~ pics.u.old)
   =/  may  |=(=reach ?:(=('' in.job) !?=(%off reach) ?=(%all reach)))
   %-  pairs
   :~  id+(numb id.job)
@@ -501,6 +580,15 @@
       |=  [name=@t =skill]
       ?.  (may reach.skill)  ~
       `(pairs ~[name+s+name when+s+when.skill text+s+text.skill])
+      scheduled+b+=('' msg.job)
+      pics+a+(turn pics |=(u=@t s+u))
+      :-  'facts'
+      :-  %a
+      ?.  (may (~(gut by tools) 'Memory' %off))  ~
+      %+  murn  (sort ~(tap by facts) |=([a=[n=@ *] b=[n=@ *]] (lth n.a n.b)))
+      |=  [n=@ud =fact]
+      ?.  |(=(in.fact spot) &(=('' in.fact) =('' in.job)))  ~
+      `(pairs ~[id+(numb n) text+s+text.fact])
       :-  'messages'
       :-  %a
       %+  weld
@@ -511,7 +599,7 @@
             ' on Urbit, talking with '  (scot %p ship.job)
             ?:(=('' in.job) '.' ' in a group channel that others can read. You only see the messages that mention you.')
         ==
-      ~[(line 'user' text.job)]
+      ~[(line 'user' ?.(=('' msg.job) text.job (cat 3 'It\'s time for something I scheduled earlier. Do it now, without mentioning the schedule: ' text.job)))]
   ==
 ::  +poll: the worker is free. a job it still has out is one it dropped
 ::
@@ -529,6 +617,12 @@
   ::  an error while handling a message ends that subscription for good
   ::
   =?  cor  &((tlon-up %chat) (tlon-up %channels))  listen
+  =.  zone
+    %+  turn  (scag 8 (arr (get json 'zone')))
+    |=  =^json
+    [(from-unix-ms:chrono:userlib (num (get json 'from'))) (min 2.880 (num (get json 'off')))]
+  =.  watch  =([%b &] (get json 'watch'))
+  =.  cor  back
   =/  line  held
   =?  cor  ?=(^ line)  (give u.line [[204 ~] ~])
   =/  lost  (skim jobs |=(j=job &(?=(^ taken.j) (gte tries.j max-tries))))
@@ -541,6 +635,235 @@
   =.  held  `eyre-id
   =.  cor  (emit (wait /hold/[eyre-id] hold-for))
   hand
+::
+::  |plans
+::
+::  +local: this moment on the clocks where the worker is, a day ahead
+::
+++  local
+  |=  =time
+  ^-  @da
+  =/  off=@ud  1.440
+  |-  ^-  @da
+  ?~  zone  (add time (mul off ~m1))
+  ?:  (gth from.i.zone time)  (add time (mul off ~m1))
+  $(off off.i.zone, zone t.zone)
+::  +after: when a rule next comes round. the clocks may change in between, so
+::  the first guess is put right with the offset of the day itself
+::
+++  after
+  |=  [=rule from=@da]
+  ^-  @da
+  =/  day  (sub (local from) ~d1)
+  =.  day  (sub day (mod day ~d1))
+  =|  n=@ud
+  |-  ^-  @da
+  =/  want=@da  (add day (add (mul n ~d1) (mul at.rule ~m1)))
+  =/  guess=@da  (sub (add want ~d1) (sub (local from) from))
+  =/  when=@da   (sub (add want ~d1) (sub (local guess) guess))
+  =/  week  (mod (add 4 (div (sub want ~1970.1.1) ~d1)) 7)
+  ?:  &((gth when from) (lien days.rule |=(d=@ud =(d week))))  when
+  ?:  (gth n 8)  (add from ~d1)
+  $(n +(n))
+::  +set-alarm: one timer, for whichever plan is first
+::
+++  set-alarm
+  ^+  cor
+  =/  want=(unit @da)
+    ?.  open  ~
+    %+  roll  ~(val by plans)
+    |=  [=plan min=(unit @da)]
+    ?~(min `next.plan `(^min u.min next.plan))
+  ?:  =(want wake)  cor
+  =/  old  wake
+  =?  cor  ?=(^ old)  (emit %pass /plan %arvo %b %rest u.old)
+  =.  wake  want
+  ?~(want cor (emit %pass /plan %arvo %b %wait u.want))
+::  +ring: do what's due. what came due while we were off is done once, late
+::
+++  ring
+  ^+  cor
+  =/  old  wake
+  =?  cor  &(?=(^ old) (gth u.old now.bowl))  (emit %pass /plan %arvo %b %rest u.old)
+  =.  wake  ~
+  ?.  open  cor
+  =/  due  (skim ~(tap by plans) |=([@ =plan] (lte next.plan now.bowl)))
+  =.  due  (sort due |=([a=[n=@ud =plan] b=[n=@ud =plan]] (lth next.plan.a next.plan.b)))
+  |-  ^+  cor
+  ?~  due  hand:set-alarm
+  =/  [n=@ud =plan]  i.due
+  =.  plans
+    ?~  rule.plan  (~(del by plans) n)
+    (~(put by plans) n plan(next (after u.rule.plan now.bowl)))
+  =.  cor
+    ?.  (~(has in allow) ship.plan)  cor
+    ?.  ask.plan  (tell ship.plan (cat 3 'Reminder: ' text.plan))
+    ::  if the model is behind, once is enough
+    ::
+    ?:  (lien jobs |=(j=job &(=('' msg.j) =(ship.j ship.plan) =(text.j text.plan))))  cor
+    =/  =job  [next ship.plan '' text.plan '' ~ now.bowl ~ 0 ~ ~]
+    cor(next +(next), jobs (snoc jobs job))
+  $(due t.due)
+::  +tell: say something first, and remember it in case they answer
+::
+++  tell
+  |=  [who=ship text=@t]
+  ^+  cor
+  =/  spot  (scot %p who)
+  =.  chats  (~(put by chats) spot (scag 40 `(list turn-of)`[[%assistant text] (~(gut by chats) spot ~)]))
+  (send who '' ~ (plain text))
+::  +read-plan: from the page or from the model
+::
+++  read-plan
+  |=  [who=ship =json]
+  ^-  (unit plan)
+  =/  text  (trim-text (str (get json 'text')))
+  =/  ask   =([%b &] (get json 'ask'))
+  =/  days  (skim (turn (scag 7 (arr (get json 'days'))) num) |=(d=@ud (lth d 7)))
+  =/  at    (num (get json 'at'))
+  ?:  |(=('' text) (gth (met 3 text) 1.000) (gte at 1.440))  ~
+  ?^  days
+    =/  =rule  [days at]
+    `[who text ask `rule (after rule now.bowl)]
+  =/  once  (from-unix-ms:chrono:userlib (num (get json 'once')))
+  ?:  |((lth once (sub now.bowl ~m1)) (gth once (add now.bowl ~d3660)))  ~
+  `[who text ask ~ once]
+::
+++  plan-json
+  |=  [n=@ud =plan]
+  ^-  json
+  =,  enjs:format
+  %-  pairs
+  :~  id+(numb n)
+      ship+(ship-json ship.plan)
+      text+s+text.plan
+      ask+b+ask.plan
+      days+?~(rule.plan ~ a+(turn days.u.rule.plan numb))
+      at+?~(rule.plan ~ (numb at.u.rule.plan))
+      next+(numb (unm:chrono:userlib next.plan))
+  ==
+::  +do-act: the model wants a plan or a fact kept, changed or dropped. it can
+::  only reach those of the ship, or the place, that it's talking with
+::
+++  do-act
+  |=  [eyre-id=@ta id=@ud =json]
+  ^+  cor
+  =,  enjs:format
+  =.  seen  now.bowl
+  =/  found  (skim jobs |=(j=job &(=(id.j id) ?=(^ taken.j))))
+  ?~  found  (code eyre-id 410)
+  =/  =job  i.found
+  =/  what  (str (get json 'do'))
+  =/  n     (num (get json 'id'))
+  =/  spot  (place ship.job in.job)
+  =/  kit   ?:(?=(?(%note %unnote) what) 'Memory' 'Reminders')
+  =/  may   (~(gut by tools) kit %off)
+  ::  a scheduled job that could make plans might never stop
+  ::
+  ?:  ?|  =('' msg.job)
+          ?=(%off may)
+          &(!=('' in.job) !&(=('Memory' kit) ?=(%all may)))
+      ==
+    (code eyre-id 403)
+  ?+    what  (code eyre-id 400)
+      %plan
+    =/  new  (read-plan ship.job json)
+    ?~  new  (code eyre-id 400)
+    ?:  (gte (lent (skim ~(val by plans) |=(=plan =(ship.plan ship.job)))) 30)  (code eyre-id 409)
+    =/  k  next
+    =.  next   +(next)
+    =.  plans  (~(put by plans) k u.new)
+    =.  cor    set-alarm
+    (give eyre-id (json-response:gen:server (plan-json k u.new)))
+  ::
+      %plans
+    =/  mine  (skim ~(tap by plans) |=([@ =plan] =(ship.plan ship.job)))
+    (give eyre-id (json-response:gen:server a+(turn mine plan-json)))
+  ::
+      %unplan
+    =/  old  (~(get by plans) n)
+    ?~  old  (code eyre-id 404)
+    ?.  =(ship.u.old ship.job)  (code eyre-id 404)
+    =.  plans  (~(del by plans) n)
+    =.  cor    set-alarm
+    (give eyre-id (json-response:gen:server (plan-json n u.old)))
+  ::
+      %note
+    =/  text  (trim-text (str (get json 'text')))
+    ?:  |(=('' text) (gth (met 3 text) 500))  (code eyre-id 400)
+    ?:  (gte (lent (skim ~(val by facts) |=(=fact =(in.fact spot)))) 40)  (code eyre-id 409)
+    =/  k  next
+    =.  next   +(next)
+    =.  facts  (~(put by facts) k [spot text])
+    (give eyre-id (json-response:gen:server (pairs ~[id+(numb k) text+s+text])))
+  ::
+      %unnote
+    =/  old  (~(get by facts) n)
+    ?~  old  (code eyre-id 404)
+    ?.  |(=(in.u.old spot) &(=('' in.u.old) =('' in.job)))  (code eyre-id 404)
+    =.  facts  (~(del by facts) n)
+    (give eyre-id (json-response:gen:server (pairs ~[id+(numb n) text+s+text.u.old])))
+  ==
+::
+::  |alerts
+::
+++  trouble
+  |=  =json
+  ^+  cor
+  =.  seen  now.bowl
+  =/  now=(map @t @t)
+    ?.  ?=([%o *] json)  ~
+    %-  ~(gas by *(map @t @t))
+    (turn (scag 50 ~(tap by p.json)) |=([k=@t v=^json] [(end [3 100] k) (end [3 300] (str v))]))
+  =/  new   (skip ~(tap by now) |=([k=@t *] (~(has by wrong) k)))
+  =/  over  (skip ~(tap by wrong) |=([k=@t *] (~(has by now) k)))
+  =.  wrong  now
+  ?:  &(?=(~ new) ?=(~ over))  cor
+  %-  warn
+  %+  join-lines
+    (turn new |=([* v=@t] v))
+  (turn over |=([* v=@t] (cat 3 'Over: ' v)))
+::
+++  warn
+  |=  text=@t
+  ^+  cor
+  ?.  &(open ?=(^ alert))  cor
+  ?.  (~(has in allow) u.alert)  cor
+  (tell u.alert text)
+::
+++  join-lines
+  |=  [a=(list @t) b=(list @t)]
+  ^-  @t
+  (of-wain:format (weld a b))
+::  +miss: has the worker gone quiet? one check that moves itself along, so
+::  that a poll doesn't have to set a timer
+::
+++  miss
+  ^+  cor
+  =/  was  gone
+  =.  gone  ~
+  ?~  alert  cor
+  =/  due  (add seen quiet)
+  ?:  (gth due now.bowl)
+    =.  gone  `due
+    (emit %pass /gone %arvo %b %wait due)
+  ::  if we were the one that was away, give it time to come back
+  ::
+  ?:  &(?=(^ was) (gth now.bowl (add u.was ~m5)))
+    =.  gone  `(add now.bowl quiet)
+    (emit %pass /gone %arvo %b %wait (add now.bowl quiet))
+  =.  lost  &
+  (warn 'I haven\'t heard from the model\'s computer for 20 minutes. It may be down.')
+::  +back: the worker is here
+::
+++  back
+  ^+  cor
+  =/  was  lost
+  =.  lost  |
+  =?  cor  was  (warn 'The model\'s computer is back.')
+  ?:  |(=(~ alert) !=(~ gone))  cor
+  =.  gone  `(add now.bowl quiet)
+  (emit %pass /gone %arvo %b %wait (add now.bowl quiet))
 ::  +step: the worker started using something. false if the job is gone
 ::
 ++  step
@@ -573,7 +896,8 @@
   =.  cor  (note job 0 (end [3 200] why))
   =.  cor  (eyes job |)
   =.  cor  (drop-job id.job)
-  (send ship.job in.job (spot in.job msg.job top.job) (plain 'Sorry, I couldn\'t answer that one.'))
+  =/  text  ?.(=('' msg.job) 'Sorry, I couldn\'t answer that one.' (cat 3 'Sorry, I couldn\'t do this: ' text.job))
+  (send ship.job in.job (spot in.job msg.job top.job) (plain text))
 ::
 ++  done
   |=  [id=@ud =json]
@@ -600,6 +924,8 @@
         [%user text.job]
         (~(gut by chats) (place ship.job in.job) ~)
     ==
+  =?  recent  ?=(^ pics.job)
+    (~(put by recent) (place ship.job in.job) [now.bowl pics.job])
   ::  the worker's formatting if tlon can read it, otherwise plain
   ::
   =/  story  (get json 'story')
@@ -626,11 +952,16 @@
     ?.  ?=(%'POST' method)  (code eyre-id 405)
     ?+  t.site  (code eyre-id 404)
       [%poll ~]    (poll eyre-id body)
-      [%done @ ~]  =/  id  (slaw %ud i.t.t.site)
+      [%done @ ~]  =/  id  (rush i.t.t.site dem)
                    ?~  id  (code eyre-id 400)
                    =.  cor  (done u.id body)
                    (code eyre-id 204)
-      [%step @ ~]  =/  id  (slaw %ud i.t.t.site)
+      [%act @ ~]   =/  id  (rush i.t.t.site dem)
+                   ?~  id  (code eyre-id 400)
+                   (do-act eyre-id u.id body)
+      [%alerts ~]  =.  cor  (trouble (get body 'now'))
+                   (code eyre-id 204)
+      [%step @ ~]  =/  id  (rush i.t.t.site dem)
                    ?~  id  (code eyre-id 400)
                    =^  here  cor  (step u.id body)
                    (code eyre-id ?:(here 204 410))
@@ -671,11 +1002,16 @@
     =.  allow  (~(del in allow) u.who)
     =.  chats  (~(del by chats) (scot %p u.who))
     =.  jobs   (skip jobs |=(j=job =(ship.j u.who)))
+    =.  plans  (~(gas by *(map @ud plan)) (skip ~(tap by plans) |=([@ =plan] =(ship.plan u.who))))
+    =.  facts  (~(gas by *(map @ud fact)) (skip ~(tap by facts) |=([@ =fact] =(in.fact (scot %p u.who)))))
+    =.  recent  (~(del by recent) (scot %p u.who))
+    =?  alert  =(alert `u.who)  ~
+    =.  cor    set-alarm
     (code eyre-id 204)
   ::
       [%api %open ?(%on %off) ~]
     =.  open  =(%on i.t.t.site)
-    =.  cor  hand
+    =.  cor  ?:(open ring set-alarm)
     (code eyre-id 204)
   ::
       [%api %rooms ?(%on %off) ~]
@@ -698,11 +1034,12 @@
     (give eyre-id (json-response:gen:server s+new))
   ::
       [%api %forget ~]
-    =.  chats  (~(del by chats) (str (get body 'in')))
+    =.  chats   (~(del by chats) (str (get body 'in')))
+    =.  recent  (~(del by recent) (str (get body 'in')))
     (code eyre-id 204)
   ::
       [%api %job @ ~]
-    =/  id  (slaw %ud i.t.t.site)
+    =/  id  (rush i.t.t.site dem)
     ?~  id  (code eyre-id 400)
     =.  cor  (drop-job u.id)
     (code eyre-id 204)
@@ -713,6 +1050,52 @@
     =.  tools
       ?:  ?=(%off i.t.t.site)  (~(del by tools) name)
       (~(put by tools) name i.t.t.site)
+    (code eyre-id 204)
+  ::
+      [%api %plan @ ~]
+    =/  id=(unit @ud)  ?:(=('new' i.t.t.site) `next (rush i.t.t.site dem))
+    ?~  id  (code eyre-id 400)
+    ?.  put
+      =.  plans  (~(del by plans) u.id)
+      =.  cor    set-alarm
+      (code eyre-id 204)
+    =/  who  (slaw %p (str (get body 'ship')))
+    ?~  who  (code eyre-id 400)
+    ?.  (~(has in allow) u.who)  (code eyre-id 400)
+    =/  new  (read-plan u.who body)
+    ?~  new  (code eyre-id 400)
+    ?.  |(=(u.id next) (~(has by plans) u.id))  (code eyre-id 404)
+    =?  next  =(u.id next)  +(next)
+    =.  plans  (~(put by plans) u.id u.new)
+    =.  cor    set-alarm
+    (code eyre-id 204)
+  ::
+      [%api %fact @ ~]
+    =/  id=(unit @ud)  ?:(=('new' i.t.t.site) `next (rush i.t.t.site dem))
+    ?~  id  (code eyre-id 400)
+    ?.  put
+      =.  facts  (~(del by facts) u.id)
+      (code eyre-id 204)
+    =/  text  (trim-text (str (get body 'text')))
+    ?:  |(=('' text) (gth (met 3 text) 500))  (code eyre-id 400)
+    ?.  |(=(u.id next) (~(has by facts) u.id))  (code eyre-id 404)
+    =?  next  =(u.id next)  +(next)
+    =.  facts  (~(put by facts) u.id [(str (get body 'in')) text])
+    (code eyre-id 204)
+  ::
+      [%api %alerts @ ~]
+    =/  who  (slaw %p i.t.t.site)
+    ?:  |(?=(~ who) !put)
+      =.  alert  ~
+      =.  lost   |
+      (code eyre-id 204)
+    ?.  (~(has in allow) u.who)  (code eyre-id 400)
+    =.  alert  who
+    =?  cor  online  back
+    =.  cor
+      %-  warn
+      ?:  =(~ wrong)  'I\'ll tell you here when something goes wrong. All is well now.'
+      (join-lines ~['I\'ll tell you here when something goes wrong. Right now:'] ~(val by wrong))
     (code eyre-id 204)
   ::
       [%api %skill @ ~]
@@ -804,6 +1187,16 @@
       %+  turn  kits
       |=  [name=@t about=@t]
       (pairs ~[name+s+name about+s+about reach+s+(~(gut by tools) name %off)])
+      :-  'plans'
+      a+(turn (sort ~(tap by plans) |=([a=[@ =plan] b=[@ =plan]] (lth next.plan.a next.plan.b))) plan-json)
+      :-  'facts'
+      :-  %a
+      %+  turn  (sort ~(tap by facts) |=([a=[n=@ *] b=[n=@ *]] (lth n.a n.b)))
+      |=  [n=@ud =fact]
+      (pairs ~[id+(numb n) in+s+in.fact text+s+text.fact])
+      watch+b+watch
+      alert+?~(alert ~ (ship-json u.alert))
+      wrong+a+(turn ~(val by wrong) |=(u=@t s+u))
       :-  'skills'
       :-  %a
       %+  turn  (sort ~(tap by skills) aor)
@@ -861,6 +1254,21 @@
   ?~  lines  ~
   ?~  t.lines  ~[s+i.lines]
   [s+i.lines (frond:enjs:format 'break' ~) $(lines t.lines)]
+::  +story-pics: the pictures of a tlon story
+::
+++  story-pics
+  |=  =json
+  ^-  (list @t)
+  %+  scag  3
+  ^-  (list @t)
+  |-  ^-  (list @t)
+  ?+    json  ~
+      [%a *]  (zing (turn p.json |=(=^json ^$(json json))))
+      [%o *]
+    =/  src  (str (get (get json 'image') 'src'))
+    ?:  &(!=('' src) (lte (met 3 src) 2.000))  ~[src]
+    (zing (turn ~(val by p.json) |=(=^json ^$(json json))))
+  ==
 ::  +story-text: the words of a tlon story
 ::
 ++  story-text

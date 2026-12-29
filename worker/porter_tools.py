@@ -1,15 +1,17 @@
 """The tools Porter's worker can give the model, in kits that are switched on and off in the app.
 
-Built in: Web (search needs `pip install ddgs`, reading pages doesn't) and Calculator (sums, dates, the time).
+Built in: Web (search needs `pip install ddgs`, reading pages doesn't), Calculator (sums, dates, the time),
+and Reminders and Memory, which are kept on the ship.
 Your own: every .py file in the "tools" folder named in porter.json is a kit:
 
   NAME = "Lights"; ABOUT = "Turns the desk lamp on and off"      # both optional
   TOOLS = [{"name": "lamp", "description": "...", "parameters": {<json schema>}}]
   def run(name, args): return "text, or anything json can hold"
+  def alerts(): return {"disk": "The disk is nearly full"}         # optional: all that's wrong now, asked every minute
 
 MCP tools of a llama-server (--mcp-servers-config): the ones listed under "mcp" in porter.json.
 """
-import ast, datetime, html.parser, http.client, importlib.util, ipaddress, json, math, operator, os, re, socket, sys, time
+import ast, base64, datetime, html.parser, http.client, importlib.util, ipaddress, json, math, operator, os, re, shutil, socket, subprocess, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 
 PAGE, MOST = 3500, 6000  # characters of a page at a time, and of any answer: small models read slowly
@@ -22,8 +24,9 @@ def fn(name, description, need=(), /, **props):
 
 
 class Kit:
-    def __init__(self, name, about, tools, run):
-        self.name, self.about, self.tools, self.run = name[:40], about[:200], tools, run
+    def __init__(self, name, about, tools, run=None, bind=None, alerts=None):
+        self.name, self.about, self.tools, self.alerts = name[:40], about[:200], tools, alerts
+        self.bind = bind or (lambda shown, act: run)  # made anew for each question
 
 
 # ---- the web, and never this network ----
@@ -158,7 +161,7 @@ def web():
     if importlib.util.find_spec("ddgs"):
         tools.insert(0, fn("web_search", "Search the web. Use it for anything recent or that you aren't sure of. One search is usually enough.", ["query"],
                            query={"type": "string"}, news={"type": "boolean", "description": "only recent news"}))
-    return Kit("Web", "Searches the web and reads public pages" if len(tools) > 1 else "Reads public pages it's given", tools, None)
+    return Kit("Web", "Searches the web and reads public pages" if len(tools) > 1 else "Reads public pages it's given", tools, bind=lambda shown, act: Web(shown).run)
 
 
 # ---- sums ----
@@ -199,6 +202,106 @@ CALC = Kit("Calculator", "Exact sums, the time, and days until a date", [
     fn("clock", "The date and time now. With a date, its weekday and how many days away it is.", date={"type": "string", "description": "YYYY-MM-DD"})], sums)
 
 
+# ---- kept on the ship ----
+DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+EVERY = {"daily": [0, 1, 2, 3, 4, 5, 6], "weekdays": [1, 2, 3, 4, 5], "weekends": [0, 6]}
+
+
+def day(word):
+    hits = [i for i, d in enumerate(DAYS) if len(word) > 2 and d.startswith(word.strip().lower())]
+    if not hits: raise ValueError("no such day: " + word)
+    return hits[0]
+
+
+def when(a, now=None):
+    """What the model said about time, as the ship wants it: a moment, or days and minutes."""
+    now = now or datetime.datetime.now()
+    if a.get("in_minutes"): return {"once": round((now.timestamp() + 60 * float(a["in_minutes"])) * 1000)}
+    m = re.fullmatch(r"(\d{1,2}):(\d\d)", str(a.get("time") or "").strip())
+    if not m or int(m[1]) > 23 or int(m[2]) > 59: raise ValueError("give a time like 08:00, or in_minutes")
+    at, date, every = int(m[1]) * 60 + int(m[2]), str(a.get("date") or "").strip().lower(), str(a.get("repeat") or "").strip().lower()
+    if every and every not in ("no", "none", "once"):
+        return {"days": EVERY.get(every) or sorted({day(w) for w in re.split(r"[,\s]+", every) if w and w != "and"}), "at": at}
+    then = now.replace(hour=at // 60, minute=at % 60, second=0, microsecond=0)
+    if not date: then += datetime.timedelta(days=then <= now)
+    elif date[0].isdigit(): then = datetime.datetime.combine(datetime.date.fromisoformat(date), then.time())
+    elif date == "tomorrow": then += datetime.timedelta(days=1)
+    elif date != "today":
+        then += datetime.timedelta(days=(day(date) - (now.weekday() + 1) % 7) % 7)
+        if then <= now: then += datetime.timedelta(days=7)
+    if then <= now: raise ValueError("that moment is already over")
+    return {"once": round(then.timestamp() * 1000)}
+
+
+def told(p):
+    then = datetime.datetime.fromtimestamp(p["next"] / 1000)
+    days = p.get("days")
+    often = "" if not days else ", then every day" if len(days) == 7 else ", then every " + ", ".join(DAYS[d].capitalize() for d in days)
+    return "%d: %s (%s%s)" % (p["id"], p["text"], then.strftime("%A %-d %B %Y at %H:%M"), often)
+
+
+def reminders(shown, act):
+    def run(name, a):
+        if name == "reminders": return "\n".join(told(p) for p in act({"do": "plans"})) or "none"
+        if name == "cancel_reminder": return "Cancelled " + told(act({"do": "unplan", "id": int(a.get("number", 0))}))
+        return "Set. Number " + told(act({"do": "plan", "text": str(a.get("text", "")), "ask": bool(a.get("task")), **when(a)}))
+    return run
+
+
+def memory(shown, act):
+    def run(name, a):
+        if name == "forget": return "Forgot: " + act({"do": "unnote", "id": int(a.get("number", 0))})["text"]
+        return "Remembered: " + act({"do": "note", "text": str(a.get("fact", ""))})["text"]
+    return run
+
+
+REMIND = Kit("Reminders", "Reminders and scheduled tasks, set by asking for them in a DM", [
+    fn("remind", "Set a reminder, or a task for you to do later, which arrives as a message. Say back when it will come.", ["text"],
+       text={"type": "string", "description": "what to remind them of, or for a task what you must do then, complete in itself"},
+       task={"type": "boolean", "description": "true if you must do or look up something then, like a report; false for a plain reminder"},
+       in_minutes={"type": "number"}, time={"type": "string", "description": "HH:MM, 24 hours"},
+       date={"type": "string", "description": "YYYY-MM-DD, a weekday, today or tomorrow. Leave out for the next time it's that hour"},
+       repeat={"type": "string", "description": "daily, weekdays, weekends, or days like: monday, thursday"}),
+    fn("reminders", "List the reminders and tasks that are set, with their numbers."),
+    fn("cancel_reminder", "Cancel one by its number. Look it up first.", ["number"], number={"type": "integer"})], bind=reminders)
+MEMORY = Kit("Memory", "Keeps what it's asked to remember, even after /new", [
+    fn("remember", "Keep one fact for later chats. Only when they ask you to remember something.", ["fact"], fact={"type": "string", "description": "short, and clear on its own"}),
+    fn("forget", "Drop a remembered fact by its number.", ["number"], number={"type": "integer"})], bind=memory)
+WRITES = {"remind", "cancel_reminder", "remember", "forget"}
+
+
+def zone():
+    """This computer's offset from utc for the next year, as [{from, off}], off in minutes plus a day."""
+    out, at = [], int(time.time() // 3600 * 3600) - 86400
+    for h in range(0, 400 * 24):
+        t = at + h * 3600; off = time.localtime(t).tm_gmtoff // 60 + 1440
+        if not out or out[-1]["off"] != off: out.append({"from": t * 1000, "off": off})
+    return out[:8]
+
+
+# ---- pictures ----
+def picture(url):
+    """A picture as a data address, small enough to be looked at in half a minute."""
+    if not url.lower().startswith(("http://", "https://")): raise ValueError("not a web address")
+    with OPEN.open(urllib.request.Request(url, headers={"user-agent": "Mozilla/5.0 (compatible; porter)"}), timeout=30) as r:
+        raw = r.read(20_000_001)
+    if len(raw) > 20_000_000: raise ValueError("it's too big")
+    kind = "jpeg" if raw[:3] == b"\xff\xd8\xff" else "png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else None
+    known = kind or raw[:4] in (b"GIF8", b"RIFF") or raw[4:8] == b"ftyp"
+    if not known: raise ValueError("not a kind of picture that can be read")
+    with tempfile.TemporaryDirectory() as d:
+        a, b = os.path.join(d, "a"), os.path.join(d, "b.jpg")
+        with open(a, "wb") as f: f.write(raw)
+        for cmd in (["sips", "-s", "format", "jpeg", "-Z", "1024", a, "--out", b], ["magick", a + "[0]", "-auto-orient", "-resize", "1024x1024>", b]):
+            if not shutil.which(cmd[0]): continue
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+            if os.path.exists(b):
+                with open(b, "rb") as f: raw, kind = f.read(), "jpeg"
+                break
+    if not kind: raise ValueError("this computer can't convert that kind of picture")
+    return "data:image/%s;base64,%s" % (kind, base64.b64encode(raw).decode())
+
+
 # ---- other people's tools ----
 def own(folder, log):
     kits = []
@@ -208,7 +311,7 @@ def own(folder, log):
         try:
             spec = importlib.util.spec_from_file_location("porter_kit_" + f[:-3], os.path.join(folder, f))
             m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-            kits.append(Kit(getattr(m, "NAME", f[:-3]), getattr(m, "ABOUT", ""), m.TOOLS, m.run))
+            kits.append(Kit(getattr(m, "NAME", f[:-3]), getattr(m, "ABOUT", ""), m.TOOLS, m.run, alerts=getattr(m, "alerts", None)))
         except Exception as e:
             log("couldn't load", f, repr(e))
     return kits
@@ -238,7 +341,7 @@ class Box:
 
     def __init__(self, conf, model, log):
         self.conf, self.model, self.log = conf, model, log
-        self.fixed, self.server, self.next = [web(), CALC] + own(conf.get("tools", "~/porter-tools"), log), [], 0
+        self.fixed, self.server, self.next = [web(), CALC, REMIND, MEMORY] + own(conf.get("tools", "~/porter-tools"), log), [], 0
 
     def kits(self):
         if time.time() > self.next:
@@ -252,6 +355,24 @@ class Box:
 
     def offer(self):
         return [{"name": k.name, "about": k.about} for k in self.kits()]
+
+
+def watch(kits, tell, log, every=60):
+    """Ask the kits what's wrong and tell the ship when that changes. It runs beside the answering, which can take minutes."""
+    kits, now, sent, at = [k for k in kits if k.alerts], {}, None, 0
+    def loop():
+        nonlocal sent, at
+        while True:
+            for k in kits:
+                try: now[k.name] = {"%s: %s" % (k.name, key): str(v) for key, v in k.alerts().items()}
+                except Exception as e: log("couldn't check", k.name, repr(e))  # and keep what we knew
+            all_ = {key: v for d in now.values() for key, v in d.items()}
+            if len(now) == len(kits) and (sent != set(all_) or time.time() - at > 3600):
+                try: tell(all_); sent, at = set(all_), time.time()
+                except Exception as e: log("couldn't send alerts:", e)
+            time.sleep(every)
+    if kits: threading.Thread(target=loop, daemon=True).start()
+    return bool(kits)
 
 
 def short(result):
