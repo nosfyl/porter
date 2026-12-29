@@ -6,7 +6,7 @@ Settings, in ~/.config/porter.json (keep it readable by you alone):
   {"ship": "https://moon.example.com", "key": "...", "model": "http://127.0.0.1:8000"}
 Tools are in porter_tools.py, next to this file. The ship says which ones a question may use.
 """
-import json, os, re, stat, sys, time, urllib.error, urllib.request
+import http.client, json, os, re, socket, stat, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 import porter_tools
 
@@ -128,13 +128,62 @@ def name(model):
 
 
 class Dropped(Exception):
-    """The owner cancelled it."""
+    """Nobody wants the answer any more."""
 
 
-def ask(model, job, messages, tools, end):
+class Line:
+    """A connection to the model that can be cut from another thread, which makes the model stop too."""
+    def __init__(self):
+        self.conn, self.off, self.lock = None, False, threading.Lock()
+
+    def cut(self):
+        with self.lock:
+            self.off = True
+            if self.conn and self.conn.sock:
+                try: self.conn.sock.shutdown(socket.SHUT_RDWR)
+                except OSError: pass
+
+    def check(self):
+        if self.off: raise Dropped()
+
+    def post(self, url, body, timeout):
+        u = urllib.parse.urlsplit(url)
+        conn = (http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection)(u.netloc, timeout=timeout)
+        try:
+            conn.connect()
+            with self.lock: self.conn = conn
+            self.check()
+            conn.request("POST", u.path, json.dumps(body).encode(), {"content-type": "application/json", "user-agent": "porter-worker"})
+            r = conn.getresponse(); raw = r.read()
+            self.check()
+            if r.status != 200: raise urllib.error.HTTPError(url, r.status, r.reason, r.headers, None)
+            return json.loads(raw)
+        except Exception:
+            self.check()  # it broke because it was cut
+            raise
+        finally:
+            with self.lock: self.conn = None
+            conn.close()
+
+
+def mind(ask_ship, line, over):
+    """Waits beside a job for the ship to say it was called off. The ship holds each request open, so this is quiet."""
+    while not over.is_set():
+        t = time.time()
+        try:
+            ask_ship()
+        except urllib.error.HTTPError as e:
+            if e.code == 410 and not over.is_set(): line.cut()
+            if e.code in (404, 410): return  # 404: a ship that can't do this yet
+        except Exception:
+            pass
+        if time.time() - t < 5: over.wait(5)
+
+
+def ask(model, job, messages, tools, end, line):
     body = {"messages": messages, "max_tokens": job["max"], "stream": False, "chat_template_kwargs": {"enable_thinking": False}}
     if tools: body["tools"] = [{"type": "function", "function": t} for t in tools]
-    r = call(model + "/v1/chat/completions", body, timeout=max(30, end - time.time()))
+    r = line.post(model + "/v1/chat/completions", body, max(30, end - time.time()))
     return r["choices"][0], (r.get("usage") or {}).get("completion_tokens", 0)
 
 
@@ -145,9 +194,10 @@ def sees(model):
         return False
 
 
-def answer(model, job, box, step, act):
+def answer(model, job, box, step, act, line=None):
     """step(name) tells the ship what's being used, and raises Dropped if nobody wants the answer any more.
     act({...}) has the ship keep, list or drop a reminder or a fact, and gives back what it says."""
+    line = line or Line()
     messages, end, tokens = [dict(m) for m in job["messages"]], time.time() + PATIENCE, 0
     allowed, skills = set(job.get("tools") or []), {s["name"]: s for s in job.get("skills") or []}
     tools, runs = [], {}
@@ -189,7 +239,7 @@ def answer(model, job, box, step, act):
     for n in range(ROUNDS + 1):
         last = n == ROUNDS or time.time() > end - 120
         if last and tools and n: messages.append({"role": "user", "content": "Answer now with what you have, without more tools."})
-        got, used = ask(model, job, messages, None if last else tools, end)
+        got, used = ask(model, job, messages, None if last else tools, end, line)
         tokens += used
         calls = [] if last else got["message"].get("tool_calls") or []
         if not calls: break
@@ -205,6 +255,7 @@ def answer(model, job, box, step, act):
                 step(kit or str(args.get("name", ""))[:40])
                 online = online or kit == "Web"
                 res = run(name, args)
+                line.check()
             except Dropped:
                 raise
             except Exception as e:
@@ -257,14 +308,18 @@ def main():
                     if e.code == 410: raise Dropped()
                     raise ValueError({400: "it wasn't clear enough, or too long", 403: "that's switched off here", 404: "there is none with that number", 409: "there are too many already"}.get(e.code, "the ship answered %d" % e.code))
 
+            line, over = Line(), threading.Event()
+            threading.Thread(target=mind, args=(lambda n=job["id"]: call("%s/porter/mind/%d" % (ship, n), {}, key, timeout=70), line, over), daemon=True).start()
             try:
-                res = answer(model, job, box, step, act)
+                res = answer(model, job, box, step, act, line)
             except Dropped:
-                log("job", job["id"], "was cancelled"); continue
+                log("job", job["id"], "was called off", "%.0fs" % (time.time() - t)); continue
             except urllib.error.HTTPError as e:
                 res = {"error": "the model answered %d" % e.code}
             except Exception as e:
                 res = {"error": str(getattr(e, "reason", e))[:150] or type(e).__name__}
+            finally:
+                over.set()
             for n in range(6):
                 try:
                     call("%s/porter/done/%d" % (ship, job["id"]), res, key); break

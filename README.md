@@ -30,4 +30,4 @@ A tool file of your own can say what's wrong right now, with `def alerts(): retu
 
 Answers that used the web can't set reminders or save memories, because a page could have asked for it.
 
-Send `/new` to start a chat over. In group channels it answers only when a ship on the list mentions it, and each channel has its own memory. Group chats (DMs with several people) are ignored. What was said is remembered on the ship until you press Forget chat; the log only keeps who, when, how long and which tools. Reminders and memories are kept until you delete them.
+Send `/new` to start a chat over, and `/stop` to call off what you asked in it. A message that has to wait gets ⏳, and 👀 once it's being answered. In group channels it answers only when a ship on the list mentions it, and each channel has its own memory. Group chats (DMs with several people) are ignored. What was said is remembered on the ship until you press Forget chat; the log only keeps who, when, how long and which tools. Reminders and memories are kept until you delete them.

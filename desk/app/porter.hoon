@@ -29,6 +29,7 @@
 ::    POST   /porter/step/<id>  <- {use}, what it's using now. 410 if the job is gone
 ::    POST   /porter/done/<id>  <- {text, story, tokens, model} or {error}
 ::
+::    POST   /porter/mind/<id>  held until the job is gone (410), or 204 after a while
 ::    POST   /porter/act/<id>   <- {do, ..}, a plan or a fact, from inside a job
 ::    POST   /porter/alerts     <- {now: {key: text}}, all that's wrong right now
 ::
@@ -40,7 +41,7 @@
 ::
 /+  default-agent, dbug, server, fresh
 |%
-+$  versioned-state  $%(state-0 state-1 state-2 state-3)
++$  versioned-state  $%(state-0 state-1 state-2 state-3 state-4)
 +$  turn-of  [who=?(%user %assistant) text=@t]
 +$  job
   $:  id=@ud
@@ -67,9 +68,10 @@
 +$  reach  ?(%off %dm %all)     ::  nowhere, in dms, or in channels as well
 +$  skill  [when=@t text=@t =reach]
 +$  conf   [prompt=@t max=@ud keep=@ud]
-+$  state-3
-  $:  %3
-      allow=(set ship)
++$  state-4  [%4 minding=(unit [id=@ud eyre-id=@ta]) body]  ::  the open request about a job
++$  state-3  [%3 body]
++$  body
+  $:  allow=(set ship)
       open=_&
       rooms=_&                             ::  answer mentions in channels too
       key=(unit @uvI)           ::  hash of the worker's key
@@ -181,7 +183,7 @@
   12
 --
 %-  agent:dbug
-=|  state-3
+=|  state-4
 =*  state  -
 ^-  agent:gall
 =<
@@ -231,7 +233,8 @@
       skills  skills.was
       jobs  (turn jobs.was |=(j=job-2 `job`[id.j ship.j in.j text.j msg.j top.j came.j taken.j tries.j used.j ~]))
     ==
-  ?>  ?=(%3 -.was)
+  =?  was  ?=(%3 -.was)  [%4 ~ +.was]
+  ?>  ?=(%4 -.was)
   =.  state  was
   =^  cards  state  abet:listen:cor
   [cards this]
@@ -252,7 +255,9 @@
 ++  on-leave
   |=  =path
   ?.  ?=([%http-response @ ~] path)  `this
-  `this(held ?:(=(held `i.t.path) ~ held))
+  =?  held  =(held `i.t.path)  ~
+  =?  minding  &(?=(^ minding) =(eyre-id.u.minding i.t.path))  ~
+  `this
 ++  on-agent
   |=  [=wire =sign:agent:gall]
   ^-  (quip card _this)
@@ -286,6 +291,12 @@
       [%hold @ ~]
     ?.  =(held `i.t.wire)  `this
     :_  this(held ~)
+    (give-simple-payload:app:server i.t.wire [[204 ~] ~])
+  ::
+      [%mind @ ~]
+    ?~  minding  `this
+    ?.  =(eyre-id.u.minding i.t.wire)  `this
+    :_  this(minding ~)
     (give-simple-payload:app:server i.t.wire [[204 ~] ~])
   ::
       [%plan ~]
@@ -418,7 +429,15 @@
   ?:  =('' text)
     ?:  =('' in)  cor
     (send who in (spot in id top) (plain 'Yes?'))
-  ?:  =('/new' text)
+  =/  said  (crip (cass (trip text)))
+  ?:  =('/stop' said)
+    =^  n  cor  (halt who in)
+    %^  send  who  in
+    :-  (spot in id top)
+    %-  plain
+    ?:  =(0 n)  'There\'s nothing to stop.'
+    ?:(=(1 n) 'Stopped.' (rap 3 'Stopped all ' (scot %ud n) '.' ~))
+  ?:  =('/new' said)
     =.  chats  (~(del by chats) (place who in))
     =.  recent  (~(del by recent) (place who in))
     (send who in (spot in id top) (plain 'Starting over.'))
@@ -426,11 +445,35 @@
   ?:  (gte waiting max-wait)
     (send who in (spot in id top) (plain 'I still have five of your messages to answer. Try again after those.'))
   =/  =job  [next who in text id top now.bowl ~ 0 ~ pics]
+  =/  ahead  (lent jobs)
+  =/  here   online
   =.  next  +(next)
   =.  jobs  (snoc jobs job)
-  =?  cor  &(=(0 waiting) !online)
+  =?  cor  &(=(0 waiting) !here)
     (send who in (spot in id top) (plain 'The model is offline right now. I\'ll answer when it\'s back.'))
+  =?  cor  !=(0 ahead)  (eyes job `'⏳')
+  ::  only worth words if it's someone else they're waiting for
+  ::
+  =?  cor  &(here =('' in) =(0 waiting) !=(0 ahead))
+    %^  send  who  in
+    :-  (spot in id top)
+    %-  plain
+    ?:  =(1 ahead)  'I\'m busy with someone else\'s question. You\'re next.'
+    (rap 3 'I\'m busy, there are ' (scot %ud ahead) ' questions before yours.' ~)
   hand
+::  +halt: drop all that a ship has going or waiting in one place
+::
+++  halt
+  |=  [who=ship in=@t]
+  ^-  [@ud _cor]
+  =/  mine  (skim jobs |=(j=job &(=(who ship.j) =(in in.j))))
+  :-  (lent mine)
+  |-  ^+  cor
+  ?~  mine  cor
+  =.  cor  (note i.mine 0 'stopped')
+  =.  cor  (eyes i.mine ~)
+  =.  cor  (drop-job id.i.mine)
+  $(mine t.mine)
 ::  +place: whose memory it is. every channel has its own, so that nothing said
 ::  in a dm can come up in front of others
 ::
@@ -518,20 +561,21 @@
   ?.  &(?=(^ p.story) ?=([%a *] first))
     [%a (frond:enjs:format 'inline' a+to) p.story]
   [%a (frond:enjs:format 'inline' a+(weld to p.first)) t.p.story]
-::  +eyes: a mark on the message being answered, gone when it has been
+::  +eyes: a mark on a message that waits or is being answered. a new one takes
+::  the place of the old, and it's gone when we're done
 ::
 ++  eyes
-  |=  [=job on=?]
+  |=  [=job face=(unit @t)]
   ^+  cor
   ?:  =('' msg.job)  cor
   =,  enjs:format
   =/  me  (ship-json our.bowl)
   ?:  =('' in.job)
-    ?.  on  (act ship.job '' top.job msg.job 'del-react' me)
-    (act ship.job '' top.job msg.job 'add-react' (pairs ~[author+me react+s+'👀']))
+    ?~  face  (act ship.job '' top.job msg.job 'del-react' me)
+    (act ship.job '' top.job msg.job 'add-react' (pairs ~[author+me react+s+u.face]))
   =/  who=(list [@t json])  ~[id+s+msg.job ship+me]
-  ?.  on  (act ship.job in.job top.job msg.job 'del-react' (pairs who))
-  (act ship.job in.job top.job msg.job 'add-react' (pairs [react+s+'👀' who]))
+  ?~  face  (act ship.job in.job top.job msg.job 'del-react' (pairs who))
+  (act ship.job in.job top.job msg.job 'add-react' (pairs [react+s+u.face who]))
 ::
 ::  |work
 ::
@@ -553,7 +597,7 @@
   =/  eyre-id=@ta  u.line
   =.  jobs  [job(taken `now.bowl, tries +(tries.job)) t.todo]
   =.  held  ~
-  =.  cor  ?.(=(0 tries.job) cor (eyes job &))
+  =.  cor  ?.(=(0 tries.job) cor (eyes job `'👀'))
   (give eyre-id (json-response:gen:server (job-json job)))
 ::
 ++  job-json
@@ -888,13 +932,34 @@
 ::
 ++  drop-job
   |=  id=@ud
-  cor(jobs (skip jobs |=(j=job =(id.j id))))
+  =.  jobs  (skip jobs |=(j=job =(id.j id)))
+  unmind
+::  +mind: the worker wants to hear at once if a job is called off
+::
+++  mind
+  |=  [eyre-id=@ta id=@ud]
+  ^+  cor
+  =.  seen  now.bowl
+  =/  old  minding
+  =?  cor  ?=(^ old)  (code eyre-id.u.old 204)
+  =.  minding  `[id eyre-id]
+  =.  cor  unmind
+  ?~  minding  cor
+  (emit (wait /mind/[eyre-id] hold-for))
+::
+++  unmind
+  ^+  cor
+  =/  old  minding
+  ?~  old  cor
+  ?:  (lien jobs |=(j=job =(id.j id.u.old)))  cor
+  =.  minding  ~
+  (code eyre-id.u.old 410)
 ::
 ++  fail
   |=  [=job why=@t]
   ^+  cor
   =.  cor  (note job 0 (end [3 200] why))
-  =.  cor  (eyes job |)
+  =.  cor  (eyes job ~)
   =.  cor  (drop-job id.job)
   =/  text  ?.(=('' msg.job) 'Sorry, I couldn\'t answer that one.' (cat 3 'Sorry, I couldn\'t do this: ' text.job))
   (send ship.job in.job (spot in.job msg.job top.job) (plain text))
@@ -914,7 +979,7 @@
     =/  why  (str (get json 'error'))
     (fail job ?:(=('' why) 'no answer' why))
   =.  cor  (note job (num (get json 'tokens')) '')
-  =.  cor  (eyes job |)
+  =.  cor  (eyes job ~)
   =.  cor  (drop-job id)
   =.  chats
     %+  ~(put by chats)  (place ship.job in.job)
@@ -959,6 +1024,9 @@
       [%act @ ~]   =/  id  (rush i.t.t.site dem)
                    ?~  id  (code eyre-id 400)
                    (do-act eyre-id u.id body)
+      [%mind @ ~]  =/  id  (rush i.t.t.site dem)
+                   ?~  id  (code eyre-id 400)
+                   (mind eyre-id u.id)
       [%alerts ~]  =.  cor  (trouble (get body 'now'))
                    (code eyre-id 204)
       [%step @ ~]  =/  id  (rush i.t.t.site dem)
@@ -1002,6 +1070,7 @@
     =.  allow  (~(del in allow) u.who)
     =.  chats  (~(del by chats) (scot %p u.who))
     =.  jobs   (skip jobs |=(j=job =(ship.j u.who)))
+    =.  cor    unmind
     =.  plans  (~(gas by *(map @ud plan)) (skip ~(tap by plans) |=([@ =plan] =(ship.plan u.who))))
     =.  facts  (~(gas by *(map @ud fact)) (skip ~(tap by facts) |=([@ =fact] =(in.fact (scot %p u.who)))))
     =.  recent  (~(del by recent) (scot %p u.who))
@@ -1041,6 +1110,8 @@
       [%api %job @ ~]
     =/  id  (rush i.t.t.site dem)
     ?~  id  (code eyre-id 400)
+    =/  old  (skim jobs |=(j=job =(id.j u.id)))
+    =?  cor  ?=(^ old)  (eyes i.old ~)
     =.  cor  (drop-job u.id)
     (code eyre-id 204)
   ::
@@ -1121,6 +1192,7 @@
   |=  name=@t
   ?&  (lte (met 3 name) 40)
       !=('new' name)
+      !=('stop' name)
       ?=(^ (rush name (plus ;~(pose low nud hep))))
   ==
 ::

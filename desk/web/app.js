@@ -85,6 +85,7 @@ function skill(k) {
   form([name, when, text], async () => {
     const to = name.value, now = k && S.skills.find(x => x.name === k.name);
     if (to === 'new') return '/new already starts a chat over';
+    if (to === 'stop') return '/stop already calls off a question';
     if ((!k || k.name !== to) && S.skills.some(x => x.name === to)) return 'There is already a skill with that name';
     if (size(text.value) > 8000) return 'Instructions are too long';
     if (size(when.value) > 300) return 'When to use it is too long';
