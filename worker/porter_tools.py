@@ -280,6 +280,25 @@ def zone():
 
 
 # ---- pictures ----
+def shrink(path):
+    """What makes sips fit a picture in 1024 pixels: nothing if it already does, as it would be blown up."""
+    if not shutil.which("sips"): return []
+    out = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", path], capture_output=True, text=True, timeout=60).stdout
+    sizes = [int(n) for n in re.findall(r"pixel(?:Width|Height): (\d+)", out)]
+    return [] if sizes and max(sizes) <= 1024 else ["-Z", "1024"]
+
+def turned(raw):
+    """How many degrees a jpeg has to be turned clockwise to be upright, from its Exif note."""
+    at = raw[:65536].find(b"Exif\0\0")
+    if at < 0: return 0
+    tiff = raw[at + 6:at + 65536]
+    end = "little" if tiff[:2] == b"II" else "big"
+    num = lambda i, n: int.from_bytes(tiff[i:i + n], end)
+    first = num(4, 4)
+    for i in range(first + 2, first + 2 + 12 * min(num(first, 2), 100), 12):
+        if num(i, 2) == 0x112: return {3: 180, 6: 90, 8: 270}.get(num(i + 8, 2), 0)
+    return 0
+
 def picture(url):
     """A picture as a data address, small enough to be looked at in half a minute."""
     if not url.lower().startswith(("http://", "https://")): raise ValueError("not a web address")
@@ -292,11 +311,15 @@ def picture(url):
     with tempfile.TemporaryDirectory() as d:
         a, b = os.path.join(d, "a"), os.path.join(d, "b.jpg")
         with open(a, "wb") as f: f.write(raw)
-        for cmd in (["sips", "-s", "format", "jpeg", "-Z", "1024", a, "--out", b], ["magick", a + "[0]", "-auto-orient", "-resize", "1024x1024>", b]):
+        for cmd in (["sips", "-s", "format", "jpeg", *shrink(a), a, "--out", b], ["magick", a + "[0]", "-auto-orient", "-resize", "1024x1024>", b]):
             if not shutil.which(cmd[0]): continue
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
             if os.path.exists(b):
-                with open(b, "rb") as f: raw, kind = f.read(), "jpeg"
+                with open(b, "rb") as f: raw = f.read()
+                if cmd[0] == "sips" and turned(raw):   # sips leaves a phone's photo on its side, with a note saying so
+                    subprocess.run(["sips", "-r", str(turned(raw)), b], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                    with open(b, "rb") as f: raw = f.read().replace(b"Exif\0\0", b"None\0\0", 1)   # or it'd be turned twice
+                kind = "jpeg"
                 break
     if not kind: raise ValueError("this computer can't convert that kind of picture")
     return "data:image/%s;base64,%s" % (kind, base64.b64encode(raw).decode())
