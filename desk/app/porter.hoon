@@ -24,7 +24,7 @@
 ::  tlon's messages are read and written as json, converted by the marks of
 ::  the tlon that's installed, so none of its types are copied here.
 ::
-/+  default-agent, dbug, server
+/+  default-agent, dbug, server, fresh
 |%
 +$  versioned-state  $%(state-0 state-1)
 +$  turn-of  [who=?(%user %assistant) text=@t]
@@ -571,7 +571,7 @@
     =/  =octs
       ?:  =('font/woff2' type)  .^(octs %cx (weld base path))
       (as-octs:mimes:html .^(@t %cx (weld base path)))
-    (give eyre-id [[200 ~[['content-type' type] ['cache-control' cache]]] `octs])
+    (give eyre-id (~(send fresh bowl req) [[200 ~[['content-type' type] ['cache-control' cache]]] `octs]))
   ?:  ?=(%'GET' method)
     ?+  site  (code eyre-id 404)
       ~             (file 'text/html' /web/index/html 'no-cache')
