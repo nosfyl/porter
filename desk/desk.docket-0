@@ -1,0 +1,9 @@
+:~  title+'Porter'
+    info+'Lets the ships you choose talk to your own language model in Tlon, in messages and when mentioned in channels.'
+    color+0x2f.4a3c
+    version+[0 1 1]
+    website+'https://github.com/nosfyl/porter'
+    license+'MIT'
+    base+'porter'
+    site+/apps/porter
+==

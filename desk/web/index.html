@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Porter</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232f4a3c'/%3E%3Cpath d='M5 13V3h6v10' fill='none' stroke='%23f0c869' stroke-width='1.6'/%3E%3Ccircle cx='9' cy='8.4' r='.9' fill='%23f0c869'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/apps/porter/style">
+</head>
+<body>
+<header>
+  <h1>Porter</h1>
+  <span id="state" role="status"></span>
+  <button id="open" role="switch" aria-label="Answering"><i></i></button>
+</header>
+<main>
+  <section id="ships"></section>
+  <form id="add"><input id="who" placeholder="~sampel-palnet" aria-label="Ship to allow" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"><button>Allow</button></form>
+  <section id="rooms"></section>
+  <section id="knocks"></section>
+  <section id="work"></section>
+  <form id="conf">
+    <textarea id="prompt" rows="4" maxlength="8000" aria-label="Instructions for the model" title="Instructions for the model"></textarea>
+    <div class="row">
+      <label title="Longest answer, in tokens"><input id="max" type="number" min="16" max="8000" required> tokens</label>
+      <label title="How much of the chat it's reminded of"><input id="keep" type="number" min="0" max="40" required> messages back</label>
+      <span class="grow"></span>
+      <button id="save" disabled>Save</button>
+    </div>
+  </form>
+  <div class="row" id="keys"></div>
+</main>
+<dialog id="dlg"></dialog>
+<script src="/apps/porter/app"></script>
+</body>
+</html>
