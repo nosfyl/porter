@@ -16,17 +16,24 @@
 ::    POST   /apps/porter/api/forget         <- {in}, a ship or channel to forget
 ::    POST   /apps/porter/api/rooms/<on|off> answer mentions in channels
 ::    DELETE /apps/porter/api/job/<id>
+::    POST   /apps/porter/api/tool/<off|dm|all>    <- {name}, where it may be used
+::    POST   /apps/porter/api/skill/<name>         <- {when, text, reach}, or DELETE
 ::
 ::  the worker, with "authorization: Bearer <key>":
-::    POST   /porter/poll       <- {model}   -> a job, or 204 after a while
+::    POST   /porter/poll       <- {model, tools: [{name, about}]}
+::                              -> a job, or 204 after a while
+::    POST   /porter/step/<id>  <- {use}, what it's using now. 410 if the job is gone
 ::    POST   /porter/done/<id>  <- {text, story, tokens, model} or {error}
+::
+::  tools run beside the model; we only say which of them a job may use. skills
+::  are instructions, kept here, that the model reads when one fits the job.
 ::
 ::  tlon's messages are read and written as json, converted by the marks of
 ::  the tlon that's installed, so none of its types are copied here.
 ::
 /+  default-agent, dbug, server, fresh
 |%
-+$  versioned-state  $%(state-0 state-1)
++$  versioned-state  $%(state-0 state-1 state-2)
 +$  turn-of  [who=?(%user %assistant) text=@t]
 +$  job
   $:  id=@ud
@@ -38,11 +45,14 @@
       came=@da
       taken=(unit @da)
       tries=@ud
+      used=(list @t)            ::  tools and skills so far, newest first
   ==
-+$  entry  [=ship in=@t came=@da took=@dr tokens=@ud bad=@t]
++$  entry  [=ship in=@t came=@da took=@dr tokens=@ud bad=@t used=(list @t)]
++$  reach  ?(%off %dm %all)     ::  nowhere, in dms, or in channels as well
++$  skill  [when=@t text=@t =reach]
 +$  conf   [prompt=@t max=@ud keep=@ud]
-+$  state-1
-  $:  %1
++$  state-2
+  $:  %2
       allow=(set ship)
       open=_&
       rooms=_&                             ::  answer mentions in channels too
@@ -51,6 +61,31 @@
       chats=(map @t (list turn-of))        ::  by ship or channel, newest first
       jobs=(list job)                      ::  oldest first
       log=(list entry)                     ::  newest first, never what was said
+      knocks=(map ship [n=@ud last=@da])   ::  ships that aren't on the list
+      heard=(list @t)                      ::  messages already dealt with
+      seen=@da                             ::  the worker's last sign of life
+      model=@t
+      held=(unit @ta)                      ::  the worker's open request
+      next=_1
+      last=@da                             ::  when we last sent, for unique ids
+      kits=(list [name=@t about=@t])       ::  what the worker says it has
+      tools=(map @t reach)                 ::  off unless it's in here
+      skills=(map @t skill)
+  ==
+::  before tools
+::
++$  job-1    [id=@ud =ship in=@t text=@t msg=@t top=(unit @t) came=@da taken=(unit @da) tries=@ud]
++$  entry-1  [=ship in=@t came=@da took=@dr tokens=@ud bad=@t]
++$  state-1
+  $:  %1
+      allow=(set ship)
+      open=_&
+      rooms=_&                             ::  answer mentions in channels too
+      key=(unit @uvI)           ::  hash of the worker's key
+      =conf
+      chats=(map @t (list turn-of))        ::  by ship or channel, newest first
+      jobs=(list job-1)                     ::  oldest first
+      log=(list entry-1)                    ::  newest first, never what was said
       knocks=(map ship [n=@ud last=@da])   ::  ships that aren't on the list
       heard=(list @t)                      ::  messages already dealt with
       seen=@da                             ::  the worker's last sign of life
@@ -92,7 +127,7 @@
   12
 --
 %-  agent:dbug
-=|  state-1
+=|  state-2
 =*  state  -
 ^-  agent:gall
 =<
@@ -118,17 +153,22 @@
   |=  old=vase
   ^-  (quip card _this)
   =/  was  !<(versioned-state old)
-  =.  state
-    ?-  -.was
-      %1  was
-        %0
-      :*  %1  allow.was  open.was  &  key.was  conf.was
-          (~(gas by *(map @t (list turn-of))) (turn ~(tap by chats.was) |=([=ship l=(list turn-of)] [(scot %p ship) l])))
-          (turn jobs.was |=(j=job-0 `job`[id.j ship.j '' text.j msg.j top.j came.j taken.j tries.j]))
-          (turn log.was |=(e=entry-0 `entry`[ship.e '' came.e took.e tokens.e bad.e]))
-          knocks.was  heard.was  seen.was  model.was  held.was  next.was  last.was
-      ==
+  =?  was  ?=(%0 -.was)
+    :*  %1  allow.was  open.was  &  key.was  conf.was
+        (~(gas by *(map @t (list turn-of))) (turn ~(tap by chats.was) |=([=ship l=(list turn-of)] [(scot %p ship) l])))
+        (turn jobs.was |=(j=job-0 `job-1`[id.j ship.j '' text.j msg.j top.j came.j taken.j tries.j]))
+        (turn log.was |=(e=entry-0 `entry-1`[ship.e '' came.e took.e tokens.e bad.e]))
+        knocks.was  heard.was  seen.was  model.was  held.was  next.was  last.was
     ==
+  =?  was  ?=(%1 -.was)
+    :*  %2  allow.was  open.was  rooms.was  key.was  conf.was  chats.was
+        (turn jobs.was |=(j=job-1 `job`[id.j ship.j in.j text.j msg.j top.j came.j taken.j tries.j ~]))
+        (turn log.was |=(e=entry-1 `entry`[ship.e in.e came.e took.e tokens.e bad.e ~]))
+        knocks.was  heard.was  seen.was  model.was  held.was  next.was  last.was
+        ~  ~  ~
+    ==
+  ?>  ?=(%2 -.was)
+  =.  state  was
   =^  cards  state  abet:listen:cor
   [cards this]
 ++  on-poke
@@ -312,7 +352,7 @@
   =/  waiting  (lent (skim jobs |=(j=job =(ship.j who))))
   ?:  (gte waiting max-wait)
     (send who in (spot in id top) (plain 'I still have five of your messages to answer. Try again after those.'))
-  =/  =job  [next who in text id top now.bowl ~ 0]
+  =/  =job  [next who in text id top now.bowl ~ 0 ~]
   =.  next  +(next)
   =.  jobs  (snoc jobs job)
   =?  cor  &(=(0 waiting) !online)
@@ -450,9 +490,17 @@
     |=  [who=@t text=@t]
     (pairs ~[role+s+who content+s+text])
   =/  said  (flop (scag keep.conf (~(gut by chats) (place ship.job in.job) ~)))
+  =/  may  |=(=reach ?:(=('' in.job) !?=(%off reach) ?=(%all reach)))
   %-  pairs
   :~  id+(numb id.job)
       max+(numb max.conf)
+      tools+a+(murn ~(tap by tools) |=([name=@t =reach] ?.((may reach) ~ `s+name)))
+      :-  'skills'
+      :-  %a
+      %+  murn  ~(tap by skills)
+      |=  [name=@t =skill]
+      ?.  (may reach.skill)  ~
+      `(pairs ~[name+s+name when+s+when.skill text+s+text.skill])
       :-  'messages'
       :-  %a
       %+  weld
@@ -471,6 +519,12 @@
   |=  [eyre-id=@ta =json]
   ^+  cor
   =.  model  (end [3 120] (str (get json 'model')))
+  =.  kits
+    %+  murn  (scag 40 (arr (get json 'tools')))
+    |=  =^json
+    =/  name  (end [3 40] (str (get json 'name')))
+    ?:  =('' name)  ~
+    `[name (end [3 200] (str (get json 'about')))]
   =.  seen  now.bowl
   ::  an error while handling a message ends that subscription for good
   ::
@@ -483,15 +537,31 @@
     ?~  lost  cor
     =.  cor  (fail i.lost 'the worker stopped part way')
     $(lost t.lost)
-  =.  jobs  (turn jobs |=(j=job j(taken ~)))
+  =.  jobs  (turn jobs |=(j=job j(taken ~, used ~)))
   =.  held  `eyre-id
   =.  cor  (emit (wait /hold/[eyre-id] hold-for))
   hand
+::  +step: the worker started using something. false if the job is gone
+::
+++  step
+  |=  [id=@ud =json]
+  ^-  [? _cor]
+  =.  seen  now.bowl
+  ?.  (lien jobs |=(j=job =(id.j id)))  [| cor]
+  =/  what  (end [3 40] (str (get json 'use')))
+  :-  &
+  %=    cor
+      jobs
+    %+  turn  jobs
+    |=  j=job
+    ?.  =(id.j id)  j
+    j(used (scag 20 `(list @t)`[what (skip used.j |=(u=@t =(u what)))]))
+  ==
 ::
 ++  note
   |=  [=job tokens=@ud bad=@t]
   =/  took  ?~(taken.job ~s0 (sub now.bowl u.taken.job))
-  cor(log (scag 100 `(list entry)`[[ship.job in.job came.job took tokens bad] log]))
+  cor(log (scag 100 `(list entry)`[[ship.job in.job came.job took tokens bad used.job] log]))
 ::
 ++  drop-job
   |=  id=@ud
@@ -560,6 +630,10 @@
                    ?~  id  (code eyre-id 400)
                    =.  cor  (done u.id body)
                    (code eyre-id 204)
+      [%step @ ~]  =/  id  (slaw %ud i.t.t.site)
+                   ?~  id  (code eyre-id 400)
+                   =^  here  cor  (step u.id body)
+                   (code eyre-id ?:(here 204 410))
     ==
   ?.  &(authenticated.req =(src our):bowl)
     (give eyre-id (login-redirect:gen:server request.req))
@@ -632,6 +706,39 @@
     ?~  id  (code eyre-id 400)
     =.  cor  (drop-job u.id)
     (code eyre-id 204)
+  ::
+      [%api %tool reach ~]
+    =/  name  (str (get body 'name'))
+    ?:  |(=('' name) (gth (met 3 name) 40))  (code eyre-id 400)
+    =.  tools
+      ?:  ?=(%off i.t.t.site)  (~(del by tools) name)
+      (~(put by tools) name i.t.t.site)
+    (code eyre-id 204)
+  ::
+      [%api %skill @ ~]
+    =/  name=@t  i.t.t.site
+    ?.  put
+      =.  skills  (~(del by skills) name)
+      (code eyre-id 204)
+    =/  =reach
+      =/  r  (str (get body 'reach'))
+      ?:(?=(reach r) r %off)
+    =/  text  (str (get body 'text'))
+    ::  a cut-off instruction could mean something else, so too long is refused
+    ::
+    ?:  ?|  !(skill-name name)  =('' text)  (gth (met 3 text) max-text)
+            &(!(~(has by skills) name) (gte ~(wyt by skills) 40))
+        ==
+      (code eyre-id 400)
+    =.  skills  (~(put by skills) name [(end [3 300] (str (get body 'when'))) text reach])
+    (code eyre-id 204)
+  ==
+::
+++  skill-name
+  |=  name=@t
+  ?&  (lte (met 3 name) 40)
+      !=('new' name)
+      ?=(^ (rush name (plus ;~(pose low nud hep))))
   ==
 ::
 ++  state-json
@@ -677,6 +784,7 @@
           in+s+in.job
           came+(when came.job)
           taken+?~(taken.job ~ (when u.taken.job))
+          used+a+(turn used.job |=(u=@t s+u))
       ==
       :-  'log'
       :-  %a
@@ -689,7 +797,18 @@
           took+(numb (div took.entry ~s1))
           tokens+(numb tokens.entry)
           bad+s+bad.entry
+          used+a+(turn (flop used.entry) |=(u=@t s+u))
       ==
+      :-  'tools'
+      :-  %a
+      %+  turn  kits
+      |=  [name=@t about=@t]
+      (pairs ~[name+s+name about+s+about reach+s+(~(gut by tools) name %off)])
+      :-  'skills'
+      :-  %a
+      %+  turn  (sort ~(tap by skills) aor)
+      |=  [name=@t =skill]
+      (pairs ~[name+s+name when+s+when.skill text+s+text.skill reach+s+reach.skill])
   ==
 ::
 ::  |json
@@ -700,6 +819,7 @@
   ^-  ^json
   ?.  ?=([%o *] json)  ~
   (~(gut by p.json) key ~)
+++  arr  |=(=json ?:(?=([%a *] json) p.json ~))
 ++  str  |=(=json ?:(?=([%s *] json) p.json ''))
 ++  num  |=(=json ?.(?=([%n *] json) 0 (fall (rush p.json dem) 0)))
 ::  tlon writes ids and ships as numbers with quotes inside
