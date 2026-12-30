@@ -119,6 +119,25 @@ def story(md):
     return out
 
 
+def plain(md):
+    """For places that show text exactly as it is: the same answer without the marks."""
+    def flat(parts):
+        out = ""
+        for p in parts:
+            if isinstance(p, str): out += p
+            elif "link" in p: out += p["link"]["href"] if p["link"]["content"] == p["link"]["href"] else "%s (%s)" % (p["link"]["content"], p["link"]["href"])
+            else: out += p["inline-code"] if "inline-code" in p else flat(p.get("bold") or p.get("italics"))
+        return out
+    out, code = [], False
+    for s in untable(md.strip().split("\n")):
+        if s.strip().startswith("```"): code = not code; continue
+        if not code:
+            if re.fullmatch(r"\s*([-*_])(\s*\1){2,}\s*", s): s = ""
+            s = flat(inlines(re.sub(r"^(\s*)[*+]\s+", r"\1- ", re.sub(r"^#{1,6}\s+", "", s))))
+        if s.strip() or (out and out[-1]): out.append(s.rstrip())
+    return "\n".join(out).strip()
+
+
 # ---- the model ----
 def name(model):
     try:
@@ -268,7 +287,7 @@ def answer(model, job, box, step, act, line=None):
     text = re.sub(r"<think>.*?(</think>|$)", "", got["message"].get("content") or "", flags=re.S).strip()
     if text and got.get("finish_reason") == "length":
         text += "…"
-    return {"text": text, "story": story(text), "tokens": tokens}
+    return {"text": text, "story": story(text), "plain": plain(text), "tokens": tokens}
 
 
 def main():

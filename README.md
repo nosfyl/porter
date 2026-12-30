@@ -1,6 +1,6 @@
 # Porter
 
-Lets the ships you choose talk to your own language model in Tlon messages.
+Lets the ships you choose talk to your own language model in Tlon and Noltbook messages. Glurff keeps its chat and direct messages in Noltbook, so it answers there too.
 
 - `desk/`: the Urbit app. It follows your ship's direct messages, ignores anyone who isn't on the list, and serves its settings page at `/apps/porter`.
 - `worker/`: `porter_worker.py` and `porter_tools.py`, which run beside the model (any OpenAI-compatible server, Python 3.9+, nothing to install). It only connects outwards, so the model is never reachable from the internet.
@@ -21,6 +21,10 @@ The app lists the tools the worker has. Each is off until you switch it on, for 
 - **MCP**: tools of a llama-server started with `--mcp-servers-config`. List the ones you want: `"mcp": {"Grafana": ["grafana_query_prometheus"]}`. Any that can write are left out.
 
 Skills are instructions you write in the app, with a line on when to use them. The model reads one when it fits, or you can ask for it by name: `/standup what I did today`.
+
+## Noltbook and Glurff
+
+If Noltbook is installed on the ship, there's nothing to set up. It answers direct messages, and in shared notes (a Glurff's main chat is one) it answers a ship on the list that names it: `@~sampel-palnet`, or for a moon just the first part of its name. A direct message in Noltbook and one in Tlon are the same chat, with one memory. Answers are plain text there, waiting messages get no ⏳, pictures aren't read, and reminders arrive in Tlon. What's said in a Glurff's rooms isn't kept by Noltbook, so it can't hear that. If a ship was far behind on a busy note, it may miss a mention from that time.
 
 Pictures sent with a message are shown to the model if it can see (a llama-server with `--mmproj`). They're shrunk first with `sips` (macOS) or ImageMagick, if there is one.
 

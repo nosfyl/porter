@@ -1,5 +1,6 @@
-::  porter: lets the ships on a list talk to a language model through tlon, in
-::  dms and, when they mention us, in group channels.
+::  porter: lets the ships on a list talk to a language model through tlon and
+::  noltbook (whose messages are also glurff's), in dms and, when they mention
+::  us, in group channels and shared notes.
 ::
 ::  the model runs elsewhere, behind a firewall. a worker beside it asks us for
 ::  something to do and we hold that request open until there is something, so
@@ -36,8 +37,8 @@
 ::  tools run beside the model; we only say which of them a job may use. skills
 ::  are instructions, kept here, that the model reads when one fits the job.
 ::
-::  tlon's messages are read and written as json, converted by the marks of
-::  the tlon that's installed, so none of its types are copied here.
+::  their messages are read and written as json, converted by the marks of the
+::  tlon and noltbook that are installed, so none of their types are copied here.
 ::
 /+  default-agent, dbug, server, fresh
 |%
@@ -46,7 +47,9 @@
 +$  job
   $:  id=@ud
       =ship
-      in=@t                     ::  the channel, 'chat/~host/name', or '' for a dm
+      in=@t                     ::  '' for a tlon dm, 'chat/~host/name' for a
+                                ::  channel, 'nolt/id' and 'note/id' for a dm
+                                ::  and a shared note in noltbook
       text=@t
       msg=@t                    ::  tlon's id for the message
       top=(unit @t)             ::  the message whose thread it's in
@@ -274,9 +277,21 @@
       [cards this]
     ==
   ::
+      [%noltbook ~]
+    ?+    -.sign  `this
+        %kick  [[(wait:cor /listen ~s5)]~ this]
+        %watch-ack
+      ?~  p.sign  `this
+      [[(wait:cor /listen ~m1)]~ this]
+    ::
+        %fact
+      =^  cards  state  abet:(hear-note:cor cage.sign)
+      [cards this]
+    ==
+  ::
       [%send *]
     ?.  ?=([%poke-ack ~ *] sign)  `this
-    %-  (slog leaf+"porter: tlon refused {(spud wire)}" (scag 4 u.p.sign))
+    %-  (slog leaf+"porter: refused {(spud wire)}" (scag 4 u.p.sign))
     `this
   ==
 ++  on-arvo
@@ -329,6 +344,7 @@
 ::  +listen: follow every dm and channel. +watch is only sent when we aren't already
 ::
 ++  listen
+  =.  cor  listen-notes
   ?.  &((tlon-up %chat) (tlon-up %channels))  (emit (wait /listen ~m1))
   =?  cor  !(~(has by wex.bowl) [/tlon our.bowl %chat])
     =/  =path  ?:((tlon-has /mar/writ-response-4/hoon) /v4 /v3)
@@ -401,6 +417,118 @@
   ?:  |(?=(~ set) =('' rid))  cor
   =/  memo  (get set 'reply-essay')
   (say rid `id ?~(memo (get set 'memo') memo))
+::
+::  |noltbook
+::
+::  +noted: is it a place in noltbook? +private: is it between two ships?
+::
+++  noted    |=(in=@t |(=('nolt/' (end [3 5] in)) =('note/' (end [3 5] in))))
+++  private  |=(in=@t |(=('' in) =('nolt/' (end [3 5] in))))
+++  nolt     `path`/(scot %p our.bowl)/noltbook/(scot %da now.bowl)
+++  listen-notes
+  ^+  cor
+  ?.  (tlon-up %noltbook)  cor
+  ?:  (~(has by wex.bowl) [/noltbook our.bowl %noltbook])  cor
+  (emit %pass /noltbook %agent [our.bowl %noltbook] %watch /notes)
+::
+++  hear-note
+  |=  =cage
+  ^+  cor
+  ::  it says a great deal, but of a message only that there is one, so we go
+  ::  and read it. not for ships that aren't on the list
+  ::
+  ?.  =(%noltbook-update p.cage)  cor
+  ?.  ?=([%note-sidebar-signal *] q.q.cage)  cor
+  =/  =tube:clay  .^(tube:clay %cc (weld nolt /noltbook-update/json))
+  =/  sign  (get !<(json (tube q.cage)) 'note-sidebar-signal')
+  =/  who=(unit ship)  (slaw %p (str (get sign 'author')))
+  ?.  &(?=(^ who) =('message' (str (get sign 'kind'))))  cor
+  ?:  =(u.who our.bowl)  cor
+  =/  nid=@t   (str (get sign 'noteId'))
+  =/  sent=@t  (cord-num (get sign 'time'))
+  =/  kinds    (~(gas by *(map @t @t)) .^((list [@t @t]) %gx (weld nolt /note-ids/noun)))
+  =/  kind     (~(gut by kinds) nid '')
+  =/  dm=?     =('dm' kind)
+  ?.  |(dm &(rooms |(=('group' kind) =('notebook' kind))))  cor
+  ?.  (~(has in allow) u.who)
+    ?.(dm cor (take-message u.who (cat 3 'nolt/' nid) sent ~ '' ~))
+  =/  all  (arr (get .^(json %gx (weld nolt /api/notes/[nid]/json)) 'messages'))
+  =/  new
+    %+  skim  all
+    |=  =json
+    &(=(sent (cord-num (get json 'timestamp'))) =((scot %p u.who) (str (get json 'author'))))
+  |-  ^+  cor
+  ?~  new  cor
+  =.  cor  (read-note u.who nid dm i.new)
+  $(new t.new)
+::
+++  read-note
+  |=  [who=ship nid=@t dm=? =json]
+  ^+  cor
+  ::  notices, like someone being removed, come under the host's name with no id
+  ::
+  =/  id=@t    (str (get json 'eid'))
+  =/  text=@t  (no-pics (str (get json 'text')))
+  ?:  |(=('' id) !=(~ (get json 'import')))  cor
+  ?:  dm  (take-message who (cat 3 'nolt/' nid) id ~ text ~)
+  =/  when=@da  (from-unix-ms:chrono:userlib (num (get json 'timestamp')))
+  ?:  (lth when (sub now.bowl ~m15))  cor
+  =/  said  (called our.bowl text)
+  ?~  said  cor
+  (take-message who (cat 3 'note/' nid) id ~ u.said ~)
+::
+++  cord-num  |=(=json ?:(?=([%n *] json) p.json ''))
+::  +called: what was said to us, if we were named. people type our name here,
+::  so a moon also goes by the part that's its own
+::
+++  called
+  |=  [us=ship text=@t]
+  ^-  (unit @t)
+  =/  full   (slag 1 (scow %p us))
+  =/  short  ?.(?=(%earl (clan:title us)) full (scag (fall (find "-" full) 0) full))
+  =/  tap    (trip (trim-text text))
+  =/  low    (cass tap)
+  ?~  (find short low)  ~
+  =/  sig  (lent (skim (scag 2 tap) |=(c=@ |(=('@' c) =('~' c)))))
+  =/  at   (slag sig low)
+  =/  n
+    ?:  =(full (scag (lent full) at))    (lent full)
+    ?:  =(short (scag (lent short) at))  (lent short)
+    0
+  ?:  =(0 n)  `(crip tap)
+  =/  rest  (slag (add sig n) tap)
+  |-  ^-  (unit @t)
+  ?~  rest  `''
+  ?:  |((lte i.rest ' ') =(',' i.rest) =(':' i.rest))  $(rest t.rest)
+  `(crip rest)
+::  +no-pics: a pasted picture is a very long address inside the text
+::
+++  no-pics
+  |=  text=@t
+  ^-  @t
+  =/  n  (find "data:image/" (trip text))
+  ?~(n text (cat 3 (end [3 u.n] text) '[picture]'))
+::
+++  send-note
+  |=  [who=ship in=@t top=(unit @t) story=json]
+  ^+  cor
+  =,  enjs:format
+  =/  text  (trim-text (story-text story))
+  =?  text  !(private in)  (rap 3 '@' (scot %p who) ' ' text ~)
+  =/  answers=(unit @uv)  ?~(top ~ (slaw %uv u.top))
+  =/  =tube:clay  .^(tube:clay %cc (weld nolt /json/noltbook-api))
+  =/  =json
+    %-  pairs
+    :~  action+s+'post-message'
+        app+(pairs ~[desk+s+'porter' title+s+'Porter'])
+        :-  'data'
+        %-  pairs
+        :*  ['noteId' s+(rsh [3 5] in)]
+            text+s+text
+            ?~(answers ~ ['replyToEid' s+(scot %uv u.answers)]~)
+        ==
+    ==
+  (emit %pass /send/noltbook-api %agent [our.bowl %noltbook] %poke %noltbook-api (tube !>(json)))
 ::  +mention: what was said to us, if we were named
 ::
 ++  mention
@@ -427,7 +555,7 @@
     (send who in (spot in id top) (plain 'I\'m switched off right now, so I won\'t see this. Try again later.'))
   =.  text  (trim-text text)
   ?:  =('' text)
-    ?:  =('' in)  cor
+    ?:  (private in)  cor
     (send who in (spot in id top) (plain 'Yes?'))
   =/  said  (crip (cass (trip text)))
   ?:  =('/stop' said)
@@ -454,7 +582,7 @@
   =?  cor  !=(0 ahead)  (eyes job `'⏳')
   ::  only worth words if it's someone else they're waiting for
   ::
-  =?  cor  &(here =('' in) =(0 waiting) !=(0 ahead))
+  =?  cor  &(here (private in) =(0 waiting) !=(0 ahead))
     %^  send  who  in
     :-  (spot in id top)
     %-  plain
@@ -477,14 +605,14 @@
 ::  +place: whose memory it is. every channel has its own, so that nothing said
 ::  in a dm can come up in front of others
 ::
-++  place  |=([who=ship in=@t] ?:(=('' in) (scot %p who) in))
+++  place  |=([who=ship in=@t] ?:((private in) (scot %p who) in))
 ::  +spot: the thread to answer in. notebooks and galleries get comments
 ::
 ++  spot
   |=  [in=@t id=@t top=(unit @t)]
   ^-  (unit @t)
   ?^  top  top
-  ?:  |(=('' in) =('chat/' (end [3 5] in)))  ~
+  ?:  |((private in) =('chat/' (end [3 5] in)))  ~
   `id
 ::  +accept: a first message is an invitation until it's answered
 ::
@@ -530,6 +658,7 @@
 ++  send
   |=  [who=ship in=@t top=(unit @t) story=json]
   ^+  cor
+  ?:  (noted in)  (send-note who in top story)
   =,  enjs:format
   ::  tlon counts in milliseconds, and an id must never repeat
   ::
@@ -567,7 +696,9 @@
 ++  eyes
   |=  [=job face=(unit @t)]
   ^+  cor
-  ?:  =('' msg.job)  cor
+  ::  noltbook has no reactions
+  ::
+  ?:  |(=('' msg.job) (noted in.job))  cor
   =,  enjs:format
   =/  me  (ship-json our.bowl)
   ?:  =('' in.job)
@@ -613,7 +744,7 @@
   =/  pics=(list @t)
     ?:  |(?=(^ pics.job) ?=(~ old))  pics.job
     ?:((gth (sub now.bowl (min now.bowl at.u.old)) ~m5) ~ pics.u.old)
-  =/  may  |=(=reach ?:(=('' in.job) !?=(%off reach) ?=(%all reach)))
+  =/  may  |=(=reach ?:((private in.job) !?=(%off reach) ?=(%all reach)))
   %-  pairs
   :~  id+(numb id.job)
       max+(numb max.conf)
@@ -631,7 +762,7 @@
       ?.  (may (~(gut by tools) 'Memory' %off))  ~
       %+  murn  (sort ~(tap by facts) |=([a=[n=@ *] b=[n=@ *]] (lth n.a n.b)))
       |=  [n=@ud =fact]
-      ?.  |(=(in.fact spot) &(=('' in.fact) =('' in.job)))  ~
+      ?.  |(=(in.fact spot) &(=('' in.fact) (private in.job)))  ~
       `(pairs ~[id+(numb n) text+s+text.fact])
       :-  'messages'
       :-  %a
@@ -641,7 +772,7 @@
         %+  rap  3
         :~  prompt.conf  '\0a\0aYou are '  (scot %p our.bowl)
             ' on Urbit, talking with '  (scot %p ship.job)
-            ?:(=('' in.job) '.' ' in a group channel that others can read. You only see the messages that mention you.')
+            ?:((private in.job) '.' ' in a group channel that others can read. You only see the messages that mention you.')
         ==
       ~[(line 'user' ?.(=('' msg.job) text.job (cat 3 'It\'s time for something I scheduled earlier. Do it now, without mentioning the schedule: ' text.job)))]
   ==
@@ -660,7 +791,7 @@
   =.  seen  now.bowl
   ::  an error while handling a message ends that subscription for good
   ::
-  =?  cor  &((tlon-up %chat) (tlon-up %channels))  listen
+  =.  cor  ?:(&((tlon-up %chat) (tlon-up %channels)) listen listen-notes)
   =.  zone
     %+  turn  (scag 8 (arr (get json 'zone')))
     |=  =^json
@@ -806,7 +937,7 @@
   ::
   ?:  ?|  =('' msg.job)
           ?=(%off may)
-          &(!=('' in.job) !&(=('Memory' kit) ?=(%all may)))
+          &(!(private in.job) !&(=('Memory' kit) ?=(%all may)))
       ==
     (code eyre-id 403)
   ?+    what  (code eyre-id 400)
@@ -844,7 +975,7 @@
       %unnote
     =/  old  (~(get by facts) n)
     ?~  old  (code eyre-id 404)
-    ?.  |(=(in.u.old spot) &(=('' in.u.old) =('' in.job)))  (code eyre-id 404)
+    ?.  |(=(in.u.old spot) &(=('' in.u.old) (private in.job)))  (code eyre-id 404)
     =.  facts  (~(del by facts) n)
     (give eyre-id (json-response:gen:server (pairs ~[id+(numb n) text+s+text.u.old])))
   ==
@@ -991,6 +1122,11 @@
     ==
   =?  recent  ?=(^ pics.job)
     (~(put by recent) (place ship.job in.job) [now.bowl pics.job])
+  ::  noltbook shows text as it is, so there it goes without formatting
+  ::
+  ?:  (noted in.job)
+    =/  flat  (str (get json 'plain'))
+    (send ship.job in.job (spot in.job msg.job top.job) (plain ?:(=('' flat) text flat)))
   ::  the worker's formatting if tlon can read it, otherwise plain
   ::
   =/  story  (get json 'story')
@@ -1212,6 +1348,8 @@
       ?:  =('~' (end 3 in))  ~
       `(pairs ~[in+s+in said+(numb (lent l))])
       tlon+b+&((~(has by wex.bowl) [/tlon our.bowl %chat]) (~(has by wex.bowl) [/tlon/channels our.bowl %channels]))
+      noltbook+b+&((tlon-up %noltbook) (~(has by wex.bowl) [/noltbook our.bowl %noltbook]))
+      names+note-names
       online+b+online
       seen+?:(=(*@da seen) ~ (when seen))
       model+s+model
@@ -1276,6 +1414,23 @@
       |=  [name=@t =skill]
       (pairs ~[name+s+name when+s+when.skill text+s+text.skill reach+s+reach.skill])
   ==
+::
+::  +note-names: what the page calls the notes it lists
+::
+++  note-names
+  ^-  json
+  =/  ins=(set @t)
+    %-  sy
+    %+  skim  :(weld ~(tap in ~(key by chats)) (turn log |=(e=entry in.e)) (turn jobs |=(j=job in.j)))
+    |=(in=@t =('note/' (end [3 5] in)))
+  ?:  |(=(~ ins) !(tlon-up %noltbook))  [%o ~]
+  =/  kinds  (~(gas by *(map @t @t)) .^((list [@t @t]) %gx (weld nolt /note-ids/noun)))
+  %-  pairs:enjs:format
+  %+  murn  ~(tap in ins)
+  |=  in=@t
+  =/  nid  (rsh [3 5] in)
+  ?.  (~(has by kinds) nid)  ~
+  `[in (get .^(json %gx (weld nolt /api/notes/[nid]/meta/json)) 'name')]
 ::
 ::  |json
 ::

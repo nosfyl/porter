@@ -13,9 +13,10 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], two = n => Strin
 const clock = at => two(Math.floor(at / 60)) + ':' + two(at % 60);
 const often = d => d.length === 7 ? 'Daily' : d.join() === '1,2,3,4,5' ? 'Weekdays' : d.map(x => DAYS[x]).join(' ');
 const due = p => p.days ? often([...p.days].sort()) + ' ' + clock(p.at) : new Date(p.next).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-const place = c => !c ? 'All DMs' : c[0] === '~' ? c : room(c);
+const place = c => !c ? 'All DMs' : c[0] === '~' ? c : room(c), noted = c => c.startsWith('note/');
 const pick = (label, now, all, go) => h('select', { ariaLabel: label, onchange: go && (e => go(e.target.value)) }, all.map(([v, name]) => h('option', { value: v, defaultSelected: v === now }, name)));
-const room = c => c.split('/').slice(1).join('/'), from = x => [x.ship, x.in ? h('small', { title: x.in }, ' ' + x.in.split('/')[2]) : null];
+const room = c => noted(c) ? S.names[c] || 'Noltbook note' : c.split('/').slice(1).join('/');
+const from = x => [x.ship, x.in ? h('small', { title: x.in }, ' ' + (x.in.startsWith('nolt/') ? 'Noltbook' : noted(x.in) ? room(x.in) : x.in.split('/')[2])) : null];
 const ago = ms => span((Date.now() - ms) / 1000) + ' ago';
 async function call(method, path, body) {
   const r = await fetch(API + path, { method, headers: { 'x-porter': '1', 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
@@ -40,16 +41,16 @@ function put(id, kids) { // leave it alone when nothing changed, so focus and sc
 }
 function draw() {
   const st = $('state');
-  st.className = !S.tlon || !S.open ? 'bad' : S.online ? 'on' : '';
-  st.textContent = !S.tlon ? 'Tlon isn\'t running' : !S.open ? 'Switched off, answering nobody' : S.online ? S.model || 'Online' : S.seen ? 'Model offline, last seen ' + ago(S.seen) : 'No model yet';
+  st.className = !(S.tlon || S.noltbook) || !S.open ? 'bad' : S.online ? 'on' : '';
+  st.textContent = !(S.tlon || S.noltbook) ? 'Neither Tlon nor Noltbook is running' : !S.open ? 'Switched off, answering nobody' : S.online ? S.model || 'Online' : S.seen ? 'Model offline, last seen ' + ago(S.seen) : 'No model yet';
   st.title = st.textContent;
   $('open').setAttribute('aria-checked', S.open);
   $('open').title = S.open ? 'Switch off' : 'Switch on';
   put('ships', S.allow.map(a => h('div', { className: 'ln' }, h('span', {}, a.ship),
-    a.said ? h('button', { onclick: () => ask(`Forget the chat with ${a.ship}? The messages stay in Tlon.`, 'Forget', () => act('POST', 'forget', { in: a.ship })) }, 'Forget chat') : null,
+    a.said ? h('button', { onclick: () => ask(`Forget the chat with ${a.ship}? The messages themselves stay.`, 'Forget', () => act('POST', 'forget', { in: a.ship })) }, 'Forget chat') : null,
     h('button', { onclick: () => ask(`Stop answering ${a.ship}?`, 'Remove', () => act('DELETE', 'allow/' + a.ship)) }, 'Remove'))));
-  put('rooms', [h('div', { className: 'ln' }, h('span', { title: 'Only ships on the list, and only when they mention it' }, 'Mentions in channels'), h('button', { onclick: () => act('POST', 'rooms/' + (S.rooms ? 'off' : 'on')) }, S.rooms ? 'On' : 'Off')),
-    ...S.channels.map(c => h('div', { className: 'ln' }, h('span', { title: c.in }, room(c.in)), h('button', { onclick: () => ask(`Forget the chat in ${room(c.in)}? The messages stay in Tlon.`, 'Forget', () => act('POST', 'forget', { in: c.in })) }, 'Forget chat')))]);
+  put('rooms', [h('div', { className: 'ln' }, h('span', { title: 'Only ships on the list, and only when they mention it' }, 'Mentions in channels and notes'), h('button', { onclick: () => act('POST', 'rooms/' + (S.rooms ? 'off' : 'on')) }, S.rooms ? 'On' : 'Off')),
+    ...S.channels.map(c => h('div', { className: 'ln' }, h('span', { title: c.in }, room(c.in)), h('button', { onclick: () => ask(`Forget the chat in ${room(c.in)}? The messages themselves stay.`, 'Forget', () => act('POST', 'forget', { in: c.in })) }, 'Forget chat')))]);
   put('knocks', S.knocks.map(k => h('div', { className: 'ln' }, h('span', {}, k.ship), h('span', { title: 'Messages that got no answer' }, `${k.n} ignored`), h('button', { onclick: () => act('POST', 'allow/' + k.ship) }, 'Allow'))));
   put('tools', S.tools.map(x => h('div', { className: 'ln' }, h('span', { title: x.about }, x.name), reach(x.name, x.reach, v => act('POST', 'tool/' + v, { name: x.name })))));
   put('plans', [...S.plans.map(p => h('div', { className: 'ln' }, h('button', { className: 'name', title: `${p.ask ? 'Asks the model' : 'Reminder'}, to ${p.ship}, next ${new Date(p.next).toLocaleString()}`, onclick: () => plan(p) }, p.text), h('span', {}, due(p)))),
