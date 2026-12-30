@@ -1037,7 +1037,8 @@
   ?.  &(authenticated.req =(src our):bowl)
     (give eyre-id (login-redirect:gen:server request.req))
   ?.  ?=([%apps %porter *] site)  (code eyre-id 404)
-  =/  site  t.t.site
+  =/  site=(list @t)  t.t.site
+  =?  site  ?=([%$ ~] site)  ~  ::  /apps/porter/ is the front page too (Glurff asks for it)
   =/  file
     |=  [type=@t =path cache=@t]
     =/  base  /(scot %p our.bowl)/[q.byk.bowl]/(scot %da now.bowl)
