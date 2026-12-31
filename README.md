@@ -3,7 +3,7 @@
 Lets the ships you choose talk to your own language model in Tlon and Noltbook messages. Glurff keeps its chat and direct messages in Noltbook, so it answers there too.
 
 - `desk/`: the Urbit app. It follows your ship's direct messages, ignores anyone who isn't on the list, and serves its settings page at `/apps/porter`.
-- `worker/`: `porter_worker.py` and `porter_tools.py`, which run beside the model (any OpenAI-compatible server, Python 3.9+, nothing to install). It only connects outwards, so the model is never reachable from the internet.
+- `worker/`: `porter_worker.py`, `porter_tools.py` and `porter_games.py`, which run beside the model (any OpenAI-compatible server, Python 3.9+, nothing to install). It only connects outwards, so the model is never reachable from the internet.
 
 The worker reads `~/.config/porter.json` (`chmod 600`):
 
@@ -31,6 +31,12 @@ If Noltbook is installed on the ship, there's nothing to set up. It answers dire
 `body/porter_body.mjs` (Node 22+ and Chrome, on any computer that stays on) opens a Glurff in a hidden browser, logged in as the ship, and moves it about. Porter's page then says where it goes (the open area, any room, or room to room, moving on every 20 to 30 minutes; `"rove": [20, 30]` in conf.json changes that), whether it wanders, stands still or follows (the nearest ship on the list, or one you pick), and how far it strolls. "Send home" takes it out of the Glurff. It turns to whoever Porter is answering. In a room it hears the room's chat and answers there when mentioned; each room has its own memory. With each question the model is told which room it's in, who's around and what's in the room. Ships on the list can also steer it by asking: "follow me", "wait here", "wander", "go to the ... room", "go room to room", "go home" and "come back" are obeyed at once without the model, and anything put less plainly goes to the model's Body tool, which can be switched off in the app like the others. In the open area it keeps more than two tiles from everyone, because closer than that Glurff starts a voice call; going into a room may join that room's call. If you open Glurff as the same ship yourself, it leaves for ten minutes. The ship has to be a member of that Glurff. It needs `~/.config/porter-body/conf.json`, `{"ship": "https://your-ship.example.com", "glurff": "~host"}`, and the ship's `+code` in `~/.config/porter-body/code` (`chmod 600`): that's a full login, so keep it to a computer you trust.
 
 Pictures sent with a message are shown to the model if it can see (a llama-server with `--mmproj`). They're shrunk first with `sips` (macOS) or ImageMagick, if there is one.
+
+## Games
+
+If [Gambit](https://github.com/nosfyl/gambit) is installed on the ship, it can play chess, checkers, Connect Four and Reversi there with the ships on the list. Choose Easy, Medium or Hard under Games in the app; Off, as it starts out, leaves every game to you. It accepts their challenges and rematches, says so in a DM, and takes a draw when it's losing. "Play me at checkers" makes it challenge them. Conversations go before games, so a move can take a while when it's busy.
+
+`worker/games/play.mjs` looks a few moves ahead with Gambit's own rules and drops the blunders, and the model picks from the good moves that are left. If the model fails, the best of them is played. It needs Node on the worker's computer, and `worker/porter_games.py` and the `worker/games` folder beside the worker. `worker/games/sync.sh` copies the rules from Gambit after they change; `worker/games/test.mjs` tests the look-ahead and `ships.mjs` plays between two fake ships.
 
 ## Alerts
 

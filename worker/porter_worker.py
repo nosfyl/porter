@@ -8,7 +8,7 @@ Tools are in porter_tools.py, next to this file. The ship says which ones a ques
 """
 import http.client, json, os, re, socket, stat, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
-import porter_tools
+import porter_games, porter_tools
 
 ROUNDS, PATIENCE = 6, 720  # how often it may use tools for one question, and seconds it may take in all
 CONF = os.path.expanduser(sys.argv[1] if len(sys.argv) > 1 else "~/.config/porter.json")
@@ -330,7 +330,7 @@ def main():
             line, over = Line(), threading.Event()
             threading.Thread(target=mind, args=(lambda n=job["id"]: call("%s/porter/mind/%d" % (ship, n), {}, key, timeout=70), line, over), daemon=True).start()
             try:
-                res = answer(model, job, box, step, act, line)
+                res = porter_games.turn(model, job, line, log) if "play" in job else answer(model, job, box, step, act, line)
             except Dropped:
                 log("job", job["id"], "was called off", "%.0fs" % (time.time() - t)); continue
             except urllib.error.HTTPError as e:
@@ -344,7 +344,7 @@ def main():
                     call("%s/porter/done/%d" % (ship, job["id"]), res, key); break
                 except Exception as e:
                     log("couldn't deliver:", e); time.sleep(5 * (n + 1))
-            log("job", job["id"], res.get("error") or "%d tokens" % res["tokens"], "%.0fs" % (time.time() - t))
+            log("job", job["id"], res.get("error") or res.get("move") or "", "%d tokens" % res.get("tokens", 0), "%.0fs" % (time.time() - t))
         except urllib.error.HTTPError as e:
             log("the ship answered", e.code, "(wrong key)" if e.code == 401 else ""); time.sleep(60 if e.code == 401 else slow); slow = min(slow * 2, 120)
         except Exception as e:

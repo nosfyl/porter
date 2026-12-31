@@ -23,6 +23,7 @@
 ::                                                 {ship, text, ask, once}, or DELETE
 ::    POST   /apps/porter/api/fact/<id|new>        <- {in, text}, or DELETE
 ::    POST   /apps/porter/api/alerts/<ship|off>    who hears when something's wrong
+::    POST   /apps/porter/api/games/<off|easy|medium|hard>  how well it plays in gambit
 ::    POST   /apps/porter/api/body           <- {on, where, how, roam, who}
 ::
 ::  our body in a glurff, a browser logged in as us:
@@ -37,8 +38,12 @@
 ::    POST   /porter/done/<id>  <- {text, story, tokens, model} or {error}
 ::
 ::    POST   /porter/mind/<id>  held until the job is gone (410), or 204 after a while
-::    POST   /porter/act/<id>   <- {do, ..}, a plan, a fact or a move, from inside a job
+::    POST   /porter/act/<id>   <- {do, ..}, a plan, a fact, a move or a game, from inside a job
 ::    POST   /porter/alerts     <- {now: {key: text}}, all that's wrong right now
+::
+::  in gambit, if it's installed, we play the ships on the list. whenever it's our
+::  turn there's a job, after everyone who's talking to us: {id, play: the game,
+::  side, level, ..}, and it's done with {move} or {draw: true}, and maybe {say}.
 ::
 ::  tools run beside the model; we only say which of them a job may use. skills
 ::  are instructions, kept here, that the model reads when one fits the job.
@@ -48,7 +53,7 @@
 ::
 /+  default-agent, dbug, server, fresh
 |%
-+$  versioned-state  $%(state-0 state-1 state-2 state-3 state-4 state-5 state-6)
++$  versioned-state  $%(state-0 state-1 state-2 state-3 state-4 state-5 state-6 state-7)
 +$  turn-of  [who=?(%user %assistant) text=@t]
 +$  job
   $:  id=@ud
@@ -56,7 +61,8 @@
       in=@t                     ::  '' for a tlon dm, 'chat/~host/name' for a
                                 ::  channel, 'nolt/id' and 'note/id' for a dm
                                 ::  and a shared note in noltbook, 'room/id' for
-                                ::  a room of the glurff our body is in
+                                ::  a room of the glurff our body is in.
+                                ::  'game/id' for our turn in a game
       text=@t
       msg=@t                    ::  tlon's id for the message
       top=(unit @t)             ::  the message whose thread it's in
@@ -103,6 +109,12 @@
       held=(unit [eyre-id=@ta rev=@ud])
       say=(list words)                     ::  to be said in a room, oldest first
   ==
+::  the games we play in gambit. n is one more than the moves there were when we
+::  last made ours, at that moment; begun once we've said hello
+::
++$  grade    ?(%off %easy %medium %hard)
++$  rounds   (map @t [n=@ud at=@da begun=?])
++$  state-7  [%7 level=grade playing=rounds =figure minding=(unit [id=@ud eyre-id=@ta]) body]
 +$  state-6  [%6 =figure minding=(unit [id=@ud eyre-id=@ta]) body]
 +$  state-5  [%5 figure=figure-5 minding=(unit [id=@ud eyre-id=@ta]) body]
 +$  state-4  [%4 minding=(unit [id=@ud eyre-id=@ta]) body]  ::  the open request about a job
@@ -213,6 +225,8 @@
 ++  max-wait   5
 ++  max-tries  3
 ++  quiet      ~m20
+++  max-games  10
+++  patience   ~m30     ::  before a move that wasn't taken is tried again
 ++  first-figure  `figure`[~ 0 '' & '' %wander 5 ~ '' ~ *@da ~ ~]
 ++  first-conf
   ^-  conf
@@ -221,7 +235,7 @@
   12
 --
 %-  agent:dbug
-=|  state-6
+=|  state-7
 =*  state  -
 ^-  agent:gall
 =<
@@ -280,7 +294,8 @@
     =/  old=body  +>+.was
     =?  tools.old  !=(*@da seen.figure.was)  (~(put by tools.old) 'Body' %all)
     [%6 [~ 0 '' figure.was] minding.was old]
-  ?>  ?=(%6 -.was)
+  =?  was  ?=(%6 -.was)  [%7 %off ~ +.was]
+  ?>  ?=(%7 -.was)
   =.  state  was
   =^  cards  state  abet:listen:cor
   [cards this]
@@ -333,7 +348,16 @@
       [cards this]
     ==
   ::
-      [%send *]
+      [%gambit ~]
+    ?+    -.sign  `this
+        %kick  [[(wait:cor /listen ~s5)]~ this]
+        %fact
+      ?.  ?=(%json p.cage.sign)  `this
+      =^  cards  state  abet:hand:(look-at:cor !<(json q.cage.sign))
+      [cards this]
+    ==
+  ::
+      [?(%send %gambit) *]
     ?.  ?=([%poke-ack ~ *] sign)  `this
     %-  (slog leaf+"porter: refused {(spud wire)}" (scag 4 u.p.sign))
     `this
@@ -397,7 +421,7 @@
 ::  +listen: follow every dm and channel. +watch is only sent when we aren't already
 ::
 ++  listen
-  =.  cor  listen-notes
+  =.  cor  listen-games:listen-notes
   ?.  &((tlon-up %chat) (tlon-up %channels))  (emit (wait /listen ~m1))
   =?  cor  !(~(has by wex.bowl) [/tlon our.bowl %chat])
     =/  =path  ?:((tlon-has /mar/writ-response-4/hoon) /v4 /v3)
@@ -627,14 +651,15 @@
   ?:  &(?=(^ to) awake ?:((private in) !?=(%off may) ?=(%all may)))
     =^  res  cor  (go who u.to)
     (send who in (spot in id top) (plain ?:(?=(%& -.res) p.res 'I can\'t do that right now.')))
-  =/  waiting  (lent (skim jobs |=(j=job =(ship.j who))))
+  =/  talk     (skip jobs |=(j=job (gamely in.j)))
+  =/  waiting  (lent (skim talk |=(j=job =(ship.j who))))
   ?:  (gte waiting max-wait)
     (send who in (spot in id top) (plain 'I still have five of your messages to answer. Try again after those.'))
   =/  =job  [next who in text id top now.bowl ~ 0 ~ pics]
-  =/  ahead  (lent jobs)
+  =/  ahead  (lent talk)
   =/  here   online
   =.  next  +(next)
-  =.  jobs  (snoc jobs job)
+  =.  jobs  (join-in job)
   =?  cor  &(=(0 waiting) !here)
     (send who in (spot in id top) (plain 'The model is offline right now. I\'ll answer when it\'s back.'))
   =?  cor  !=(0 ahead)  (eyes job `'⏳')
@@ -983,10 +1008,14 @@
   ?:  |(?=(~ line) ?=(~ todo) !open)  cor
   =/  =job  i.todo
   =/  eyre-id=@ta  u.line
+  ?:  &((gamely in.job) !can-play)  cor
+  ::  the game may have ended, or been called off
+  ::
+  ?:  &((gamely in.job) !(my-turn (table in.job)))  hand(jobs t.todo)
   =.  jobs  [job(taken `now.bowl, tries +(tries.job)) t.todo]
   =.  held  ~
   =.  cor  ?.(=(0 tries.job) cor (eyes job `'👀'))
-  (give eyre-id (json-response:gen:server (job-json job)))
+  (give eyre-id (json-response:gen:server ?:((gamely in.job) (play-json job) (job-json job))))
 ::
 ++  job-json
   |=  =job
@@ -1005,7 +1034,7 @@
   %-  pairs
   :~  id+(numb id.job)
       max+(numb max.conf)
-      tools+a+(murn ~(tap by tools) |=([name=@t =reach] ?.(&((may reach) |(!=('Body' name) awake)) ~ `s+name)))
+      tools+a+(weld `(list json)`?.(can-play ~ ~[s+'Games']) `(list json)`(murn ~(tap by tools) |=([name=@t =reach] ?.(&((may reach) |(!=('Body' name) awake)) ~ `s+name))))
       :-  'skills'
       :-  %a
       %+  murn  ~(tap by skills)
@@ -1056,7 +1085,7 @@
   =.  seen  now.bowl
   ::  an error while handling a message ends that subscription for good
   ::
-  =.  cor  ?:(&((tlon-up %chat) (tlon-up %channels)) listen listen-notes)
+  =.  cor  ?:(&((tlon-up %chat) (tlon-up %channels)) listen listen-games:listen-notes)
   =.  zone
     %+  turn  (scag 8 (arr (get json 'zone')))
     |=  =^json
@@ -1074,7 +1103,176 @@
   =.  jobs  (turn jobs |=(j=job j(taken ~, used ~)))
   =.  held  `eyre-id
   =.  cor  (emit (wait /hold/[eyre-id] hold-for))
+  =.  cor  sweep
   hand
+::
+::  |games
+::
+++  gamely     |=(in=@t =('game/' (end [3 5] in)))
+++  gambit-up  (tlon-up %gambit)
+++  can-play   &(!=(%off level) gambit-up (lien kits |=([n=@t @t] =('Games' n))))
+++  gambit     `path`/(scot %p our.bowl)/gambit/(scot %da now.bowl)
+++  table      |=(in=@t .^(json %gx (weld gambit /game/[(rsh [3 5] in)]/json)))
+++  going      ^-((list json) ?.(gambit-up ~ (arr .^(json %gx (weld gambit /going/json)))))
+++  do-gambit
+  |=  l=(list [@t @t])
+  (emit %pass /gambit/do %agent [our.bowl %gambit] %poke %json !>((pairs:enjs:format (turn l |=([k=@t v=@t] [k s+v])))))
+::  +join-in: people first, then games
+::
+++  join-in
+  |=  =job
+  ^-  (list ^job)
+  %+  weld  (snoc (skip jobs |=(j=^job (gamely in.j))) job)
+  (skim jobs |=(j=^job (gamely in.j)))
+++  listen-games
+  ?.  &(!=(%off level) gambit-up)  cor
+  ?:  (~(has by wex.bowl) [/gambit our.bowl %gambit])  cor
+  (emit %pass /gambit %agent [our.bowl %gambit] %watch /bot)
+::  +sweep: see to every game that isn't over, in case we missed something
+::
+++  sweep
+  ^+  cor
+  ?.  &(!=(%off level) gambit-up open)  cor
+  =/  all  going
+  =/  ids  (sy (turn all |=(g=json (str (get g 'id')))))
+  =.  playing  (~(gas by *rounds) (skim ~(tap by playing) |=([id=@t *] (~(has in ids) id))))
+  |-  ^+  cor
+  ?~  all  cor
+  $(all t.all, cor (look-at i.all))
+::
+++  my-side
+  |=  g=json
+  ^-  @t
+  =/  is  |=(k=@t =((scot %p our.bowl) (str (get (get g k) 'ship'))))
+  ?:((is 'w') 'w' ?:((is 'b') 'b' ''))
+++  their  |=(me=@t ?:(=('w' me) 'b' 'w'))
+++  foe    |=(g=json (slaw %p (str (get (get g (their (my-side g))) 'ship'))))
+++  moves  |=(g=json (lent (arr (get g 'moves'))))
+++  my-turn
+  |=  g=json
+  ?&  =([%b &] (get g 'ok'))
+      =(~ (get g 'end'))
+      =((my-side g) ?:(=(0 (mod (moves g) 2)) 'w' 'b'))
+  ==
+++  game-name
+  |=  g=json
+  ^-  @t
+  =/  n  (str (get g 'game'))
+  ?:(=('four' n) 'Connect Four' ?:(=('reversi' n) 'Reversi' n))
+::  +chatter: a word about a game, in a dm
+::
+++  chatter
+  |=  [who=ship text=@t]
+  ?.  (tlon-up %chat)  cor
+  (tell who text)
+::  +look-at: how a game stands. what is there for us to do?
+::
+++  look-at
+  |=  g=json
+  ^+  cor
+  ?:  |(=(%off level) !open)  cor
+  =/  id   (str (get g 'id'))
+  =/  me   (my-side g)
+  =/  who  (foe g)
+  ?:  |(=('' me) ?=(~ who))  cor
+  ?.  (~(has in allow) u.who)  cor
+  =/  in   (cat 3 'game/' id)
+  =/  old  (~(get by playing) id)
+  =/  end  (get g 'end')
+  =/  ok   =([%b &] (get g 'ok'))
+  =/  it   `[n=@ud at=@da begun=?]`(fall old [0 *@da |])
+  ?.  =(~ end)
+    =.  jobs  (skip jobs |=(j=job =(in.j in)))
+    =.  cor   unmind
+    =?  cor  &(ok =((their me) (str (get g 'again'))) =(~ (get g 'next')))
+      (do-gambit ~[['id' id] ['do' 'again']])
+    ?.  begun.it  cor(playing (~(del by playing) id))
+    =.  playing  (~(del by playing) id)
+    (chatter u.who (result g me))
+  ?.  ok
+    ?:  |(=(me (str (get g 'by'))) (gth (add at.it patience) now.bowl))  cor
+    ?:  (gte ~(wyt by playing) max-games)  cor
+    =.  playing  (~(put by playing) id [0 now.bowl |])
+    (do-gambit ~[['id' id] ['do' 'join']])
+  =?  cor  !begun.it
+    (chatter u.who (rap 3 'You\'re on. ' (game-name g) ', and I\'m ' ?:(=('w' me) 'white, so I begin.' 'black, so you begin.') ~))
+  =.  playing  (~(put by playing) id it(begun &))
+  ?.  (my-turn g)  cor
+  =/  n  +((moves g))
+  ?:  &(=(n n.it) (gth (add at.it patience) now.bowl))  cor
+  ?:  (lien jobs |=(j=job =(in.j in)))  cor
+  =/  =job  [next u.who in (crip (a-co:co n)) '' ~ now.bowl ~ 0 ~ ~]
+  cor(next +(next), jobs (snoc jobs job))
+::
+++  result
+  |=  [g=json me=@t]
+  ^-  @t
+  =/  end   (get g 'end')
+  =/  won   (str (get end 'won'))
+  =/  how   (str (get end 'how'))
+  =/  name  (game-name g)
+  ?:  =('none' won)  (rap 3 'Our game of ' name ' was left unfinished.' ~)
+  ?:  =('draw' won)  (rap 3 'A draw at ' name '. Again?' ~)
+  ?:  =(me won)
+    ?:  =('resign' how)  (rap 3 'Good game. I\'ll take the win at ' name '. Again?' ~)
+    ?:  =('time' how)    (rap 3 'Your time ran out, so I win at ' name '. Again?' ~)
+    (rap 3 'I win at ' name '. Good game. Again?' ~)
+  ?:  =('time' how)  (rap 3 'I ran out of time, so you win at ' name '. Again?' ~)
+  (rap 3 'You beat me at ' name '. Well played. Again?' ~)
+::
+++  play-json
+  |=  =job
+  ^-  json
+  =/  g  (table in.job)
+  %-  pairs:enjs:format
+  :~  id+(numb:enjs:format id.job)
+      play+g
+      side+s+(my-side g)
+      level+s+level
+      us+(ship-json our.bowl)
+      them+(ship-json ship.job)
+      prompt+s+prompt.conf
+  ==
+::  +answered: don't ask for this move again for a while
+::
+++  answered
+  |=  =job
+  =/  id  (rsh [3 5] in.job)
+  =/  it  (~(get by playing) id)
+  ?~  it  cor
+  cor(playing (~(put by playing) id u.it(n (fall (rush text.job dem) 0), at now.bowl)))
+::
+++  played
+  |=  [=job =json]
+  ^+  cor
+  =/  id    (rsh [3 5] in.job)
+  =/  move  (str (get json 'move'))
+  =/  draw  =([%b &] (get json 'draw'))
+  =/  why   (str (get json 'error'))
+  ?:  &(=('' move) !draw)  (fail job ?:(=('' why) 'no move' why))
+  =.  cor  (note job (num (get json 'tokens')) '')
+  =.  cor  (drop-job:(answered job) id.job)
+  =.  cor
+    ?:  draw  (do-gambit ~[['id' id] ['do' 'draw']])
+    (do-gambit ~[['id' id] ['do' 'move'] ['m' (end [3 32] move)]])
+  =/  say  (trim-text (end [3 400] (str (get json 'say'))))
+  ?:(=('' say) cor (chatter ship.job say))
+::  +do-game: someone we're talking with wants a game, or to know how theirs stand
+::
+++  do-game
+  |=  [eyre-id=@ta =job =json]
+  ^+  cor
+  ?:  |(!can-play =('' msg.job))  (code eyre-id 403)
+  =/  all  (skim going |=(g=^json =((foe g) `ship.job)))
+  ?:  =('games' (str (get json 'do')))
+    (give eyre-id (json-response:gen:server a+(turn all |=(g=^json (pairs:enjs:format ~[play+g side+s+(my-side g)])))))
+  =/  game  (str (get json 'game'))
+  ?.  ?=(?(%chess %checkers %four %reversi) game)  (code eyre-id 400)
+  =/  side  (str (get json 'side'))
+  =/  asked  (skim all |=(g=^json !=([%b &] (get g 'ok'))))
+  ?:  |((gte (lent asked) 3) (gte ~(wyt by playing) max-games))  (code eyre-id 409)
+  =.  cor  (do-gambit ~[['do' 'new'] ['vs' (scot %p ship.job)] ['game' game] ['side' ?:(?=(?(%w %b) side) side '')]])
+  (give eyre-id (json-response:gen:server (pairs:enjs:format ~[done+b+&])))
 ::
 ::  |plans
 ::
@@ -1142,7 +1340,7 @@
     ::
     ?:  (lien jobs |=(j=job &(=('' msg.j) =(ship.j ship.plan) =(text.j text.plan))))  cor
     =/  =job  [next ship.plan '' text.plan '' ~ now.bowl ~ 0 ~ ~]
-    cor(next +(next), jobs (snoc jobs job))
+    cor(next +(next), jobs (join-in job))
   $(due t.due)
 ::  +tell: say something first, and remember it in case they answer
 ::
@@ -1196,6 +1394,7 @@
   =/  what  (str (get json 'do'))
   =/  n     (num (get json 'id'))
   =/  spot  (place ship.job in.job)
+  ?:  ?=(?(%game %games) what)  (do-game eyre-id job json)
   =/  kit   ?:(?=(%move what) 'Body' ?:(?=(?(%note %unnote) what) 'Memory' 'Reminders'))
   =/  may   (~(gut by tools) kit %off)
   ::  a scheduled job that could make plans might never stop
@@ -1356,6 +1555,7 @@
   |=  [=job why=@t]
   ^+  cor
   =.  cor  (note job 0 (end [3 200] why))
+  ?:  (gamely in.job)  (drop-job:(answered job) id.job)
   =.  cor  (eyes job ~)
   =.  cor  (drop-job id.job)
   =/  text  ?.(=('' msg.job) 'Sorry, I couldn\'t answer that one.' (cat 3 'Sorry, I couldn\'t do this: ' text.job))
@@ -1371,6 +1571,7 @@
   ::  they may have been taken off the list while it was being answered
   ::
   ?.  (~(has in allow) ship.job)  (drop-job id)
+  ?:  (gamely in.job)  (played job json)
   =/  text=@t  (trim-text (str (get json 'text')))
   ?:  =('' text)
     =/  why  (str (get json 'error'))
@@ -1488,6 +1689,15 @@
   ::
       [%api %rooms ?(%on %off) ~]
     =.  rooms  =(%on i.t.t.site)
+    (code eyre-id 204)
+  ::
+      [%api %games grade ~]
+    =/  new=grade  i.t.t.site
+    =?  jobs  =(%off new)  (skip jobs |=(j=job (gamely in.j)))
+    =?  cor  &(=(%off new) (~(has by wex.bowl) [/gambit our.bowl %gambit]))
+      (emit %pass /gambit %agent [our.bowl %gambit] %leave ~)
+    =.  level  new
+    =.  cor  hand:sweep:listen-games:unmind
     (code eyre-id 204)
   ::
       [%api %body ~]
@@ -1636,6 +1846,9 @@
       noltbook+b+&((tlon-up %noltbook) (~(has by wex.bowl) [/noltbook our.bowl %noltbook]))
       names+note-names
       body+figure-json
+      :-  'games'
+      ?.  gambit-up  ~
+      (pairs ~[level+s+level able+b+(lien kits |=([n=@t @t] =('Games' n))) now+(numb ~(wyt by playing))])
       online+b+online
       seen+?:(=(*@da seen) ~ (when seen))
       model+s+model
@@ -1681,7 +1894,7 @@
       ==
       :-  'tools'
       :-  %a
-      %+  turn  kits
+      %+  turn  (skip kits |=([n=@t @t] =('Games' n)))
       |=  [name=@t about=@t]
       (pairs ~[name+s+name about+s+about reach+s+(~(gut by tools) name %off)])
       :-  'plans'

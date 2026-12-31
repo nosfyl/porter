@@ -1,7 +1,7 @@
 """The tools Porter's worker can give the model, in kits that are switched on and off in the app.
 
 Built in: Web (search needs `pip install ddgs`, reading pages doesn't), Calculator (sums, dates, the time),
-and Reminders and Memory, which are kept on the ship.
+and Reminders and Memory, which are kept on the ship. Games, in porter_games.py, if Node is installed.
 Your own: every .py file in the "tools" folder named in porter.json is a kit:
 
   NAME = "Lights"; ABOUT = "Turns the desk lamp on and off"      # both optional
@@ -13,6 +13,8 @@ MCP tools of a llama-server (--mcp-servers-config): the ones listed under "mcp" 
 """
 import ast, base64, datetime, html.parser, http.client, importlib.util, ipaddress, json, math, operator, os, re, shutil, socket, subprocess, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
+
+import porter_games
 
 PAGE, MOST = 3500, 6000  # characters of a page at a time, and of any answer: small models read slowly
 URL = re.compile(r"https?://[^\s<>\"'\])]+")
@@ -275,7 +277,7 @@ REMIND = Kit("Reminders", "Reminders and scheduled tasks, set by asking for them
 MEMORY = Kit("Memory", "Keeps what it's asked to remember, even after /new", [
     fn("remember", "Keep one fact for later chats. Only when they ask you to remember something.", ["fact"], fact={"type": "string", "description": "short, and clear on its own"}),
     fn("forget", "Drop a remembered fact by its number.", ["number"], number={"type": "integer"})], bind=memory)
-WRITES = {"move", "remind", "cancel_reminder", "remember", "forget"}
+WRITES = {"move", "play_game", "remind", "cancel_reminder", "remember", "forget"}
 
 
 def zone():
@@ -372,7 +374,7 @@ class Box:
 
     def __init__(self, conf, model, log):
         self.conf, self.model, self.log = conf, model, log
-        self.fixed, self.server, self.next = [web(), CALC, REMIND, MEMORY, BODY] + own(conf.get("tools", "~/porter-tools"), log), [], 0
+        self.fixed, self.server, self.next = [web(), CALC, REMIND, MEMORY, BODY] + porter_games.kits(fn, Kit) + own(conf.get("tools", "~/porter-tools"), log), [], 0
 
     def kits(self):
         if time.time() > self.next:

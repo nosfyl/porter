@@ -16,7 +16,7 @@ const due = p => p.days ? often([...p.days].sort()) + ' ' + clock(p.at) : new Da
 const place = c => !c ? 'All DMs' : c[0] === '~' ? c : room(c), noted = c => /^(note|room)\//.test(c);
 const pick = (label, now, all, go) => h('select', { ariaLabel: label, onchange: go && (e => go(e.target.value)) }, all.map(([v, name]) => h('option', { value: v, defaultSelected: v === now }, name)));
 const room = c => noted(c) ? S.names[c] || (c[0] === 'r' ? 'Glurff room' : 'Noltbook note') : c.split('/').slice(1).join('/');
-const from = x => [x.ship, x.in ? h('small', { title: x.in }, ' ' + (x.in.startsWith('nolt/') ? 'Noltbook' : noted(x.in) ? room(x.in) : x.in.split('/')[2])) : null];
+const from = x => [x.ship, x.in.startsWith('game/') ? h('small', {}, ' Gambit') : x.in ? h('small', { title: x.in }, ' ' + (x.in.startsWith('nolt/') ? 'Noltbook' : noted(x.in) ? room(x.in) : x.in.split('/')[2])) : null];
 const ago = ms => span((Date.now() - ms) / 1000) + ' ago';
 async function call(method, path, body) {
   const r = await fetch(API + path, { method, headers: { 'x-porter': '1', 'content-type': 'application/json' }, body: body && JSON.stringify(body) });
@@ -59,7 +59,7 @@ function draw() {
       pick('What it does', b.how === 'follow' && b.who ? b.who : b.how, [['wander', 'Wander'], ['stay', 'Stand still'], ['follow', 'Follow nearest'], ...[...new Set([...S.allow.map(a => a.ship), ...(b.who ? [b.who] : [])])].map(s => [s, 'Follow ' + s])], v => move(v[0] === '~' ? { how: 'follow', who: v } : { how: v, who: '' })),
       pick('How far', String(b.roam), [['2', 'Close'], ['5', 'Around'], ['12', 'Far']], roam => move({ roam: +roam }))) : null].filter(Boolean) : []);
   put('knocks', S.knocks.map(k => h('div', { className: 'ln' }, h('span', {}, k.ship), h('span', { title: 'Messages that got no answer' }, `${k.n} ignored`), h('button', { onclick: () => act('POST', 'allow/' + k.ship) }, 'Allow'))));
-  put('tools', S.tools.map(x => h('div', { className: 'ln' }, h('span', { title: x.about }, x.name), reach(x.name, x.reach, v => act('POST', 'tool/' + v, { name: x.name })))));
+  put('tools', [...(S.games ? [h('div', { className: 'ln' }, h('span', { title: 'Chess, checkers, Connect Four and Reversi in Gambit, with the ships on the list' }, 'Games', S.games.level !== 'off' && !S.games.able ? h('small', { className: 'bad' }, ' waiting for the model’s computer') : S.games.now ? h('small', {}, ` ${S.games.now} going`) : null), pick('Games', S.games.level, [['off', 'Off'], ['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard']], v => act('POST', 'games/' + v)))] : []), ...S.tools.map(x => h('div', { className: 'ln' }, h('span', { title: x.about }, x.name), reach(x.name, x.reach, v => act('POST', 'tool/' + v, { name: x.name }))))]);
   put('plans', [...S.plans.map(p => h('div', { className: 'ln' }, h('button', { className: 'name', title: `${p.ask ? 'Asks the model' : 'Reminder'}, to ${p.ship}, next ${new Date(p.next).toLocaleString()}`, onclick: () => plan(p) }, p.text), h('span', {}, due(p)))),
     S.watch || S.alert ? h('div', { className: 'ln' }, h('span', { title: S.wrong.join('\n') || 'Nothing is wrong now' }, 'Alerts', S.wrong.length ? h('small', { className: 'bad' }, ` ${S.wrong.length} now`) : null), pick('Alerts', S.alert || 'off', [['off', 'Off'], ...S.allow.map(a => [a.ship, a.ship])], v => act('POST', 'alerts/' + v))) : null,
     S.allow.length ? h('div', { className: 'ln' }, h('button', { className: 'name', onclick: () => plan() }, 'New schedule')) : null].filter(Boolean));
