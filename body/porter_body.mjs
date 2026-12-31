@@ -49,7 +49,7 @@ const tell = async (path, body, ms = 20000) => {
   if (!r.ok) throw new Error('Porter answered ' + r.status);
   return r.json();
 };
-let inside = false, orders = null, rev = 0, last = ''; const said = [];
+let inside = false, orders = null, rev = 0, last = '', told = 0; const said = [];
 const news = async () => inside ? await run('window.__news?.()') || {} : {};
 
 async function enter() {
@@ -58,7 +58,8 @@ async function enter() {
     await wait(1000);
     if (await run('!!(window.__game?.world && window.__game.selfSprite && window.__game.onMove) && performance.now() > 12000')) {
       await run(brain);
-      const n = await run(`(async () => { for (const e of performance.getEntriesByType('resource').filter(e => e.name.includes('/asset/'))) { try { const d = await (await fetch(e.name)).json(); if (d.maps) return __map(d); } catch {} } return -1; })()`);
+      if (conf.rove) await run(`window.__rove = ${JSON.stringify(conf.rove)}`);
+      const n = await run(`(async () => { for (const e of performance.getEntriesByType('resource').filter(e => e.name.includes('/asset/'))) { try { const d = await (await fetch(e.name)).json(); if (d.maps) return __map(d, ${JSON.stringify(conf.glurff)}); } catch {} } return -1; })()`);
       inside = true; last = '';
       return log('in', conf.glurff + "'s Glurff,", n, 'rooms', JSON.stringify(await run('__brain()')));
     }
@@ -93,14 +94,15 @@ try {
       while (!orders?.on) await wait(500);
       await enter(); slow = 10;
       await obey();
-      for (let n = 1; ; n++) {
+      for (let gone = 0; ;) {
         await wait(1000);
-        if (!orders.on) { await leave(); break; }
-        const s = await run('({ok: !!window.__news, heard: window.__heard?.() || [], left: document.querySelector("body > .takeover")?.innerText, now: window.__news && (n => [n.room || "open area", ...n.with].join(" "))(__news())})');
+        if (orders.on) gone = 0; else if (!orders.asked || (gone ||= Date.now()) < Date.now() - 45000) { await wait(1500); await leave(); break; }  // answers first
+        const s = await run('({ok: !!window.__news, heard: window.__heard?.() || [], left: document.querySelector("body > .takeover")?.innerText, now: window.__news && (n => [[n.room || "open area", ...n.with].join(" "), n.near.join(" ")])(__news())})');
         for (const h of s.heard) if (h.room) await tell('body/heard', h);
         if (s.left) { inside = false; log('out:', s.left.split('\n')[0]); await wait(/another device|another tab/.test(s.left) ? 600000 : 30000); await login(); break; }  // someone else is being him: let them
         if (!s.ok) { inside = false; log('the page reloaded'); break; }
-        if (s.now !== last) { last = s.now; log('at', s.now); rev = 0; await here(); }
+        const now = s.now.join('|');
+        if (now !== last && (Date.now() - told > 8000 || s.now[0] !== last.split('|')[0])) { if (s.now[0] !== last.split('|')[0]) log('at', s.now[0]); last = now; told = Date.now(); rev = 0; await here(); }
       }
     } catch (e) { inside = false; log(e.message); await wait(slow * 1000); slow = Math.min(slow * 2, 300); if (/no answer/.test(e.message)) quit(1); else await login().catch(() => {}); }
   }

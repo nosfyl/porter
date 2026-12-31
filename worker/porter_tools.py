@@ -255,6 +255,14 @@ def memory(shown, act):
     return run
 
 
+def body(shown, act):
+    return lambda name, a: act({"do": "move", "how": str(a.get("action", "")), "room": str(a.get("room", ""))})["done"]
+
+
+BODY = Kit("Body", "Moves its body in Glurff when asked: follow, wait, go to a room", [
+    fn("move", "Move your body in the Glurff. Call this whenever they ask, in any words, that you go, come, follow, stay or leave: saying that you will does nothing. Never call it unasked. follow: go along with whoever is asking. wait: stand still right here. go: walk to a room. wander: stroll about. leave: leave the Glurff. return: come back into it.", ["action"],
+       action={"type": "string", "enum": ["follow", "wait", "go", "wander", "leave", "return"]},
+       room={"type": "string", "description": "for go or wander: the name of a room, or: open area, or: room to room"})], bind=body)
 REMIND = Kit("Reminders", "Reminders and scheduled tasks, set by asking for them in a DM", [
     fn("remind", "Set a reminder, or a task for you to do later, which arrives as a message. Say back when it will come.", ["text"],
        text={"type": "string", "description": "what to remind them of, or for a task what you must do then, complete in itself"},
@@ -267,7 +275,7 @@ REMIND = Kit("Reminders", "Reminders and scheduled tasks, set by asking for them
 MEMORY = Kit("Memory", "Keeps what it's asked to remember, even after /new", [
     fn("remember", "Keep one fact for later chats. Only when they ask you to remember something.", ["fact"], fact={"type": "string", "description": "short, and clear on its own"}),
     fn("forget", "Drop a remembered fact by its number.", ["number"], number={"type": "integer"})], bind=memory)
-WRITES = {"remind", "cancel_reminder", "remember", "forget"}
+WRITES = {"move", "remind", "cancel_reminder", "remember", "forget"}
 
 
 def zone():
@@ -364,7 +372,7 @@ class Box:
 
     def __init__(self, conf, model, log):
         self.conf, self.model, self.log = conf, model, log
-        self.fixed, self.server, self.next = [web(), CALC, REMIND, MEMORY] + own(conf.get("tools", "~/porter-tools"), log), [], 0
+        self.fixed, self.server, self.next = [web(), CALC, REMIND, MEMORY, BODY] + own(conf.get("tools", "~/porter-tools"), log), [], 0
 
     def kits(self):
         if time.time() > self.next:

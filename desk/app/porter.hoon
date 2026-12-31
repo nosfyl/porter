@@ -23,12 +23,12 @@
 ::                                                 {ship, text, ask, once}, or DELETE
 ::    POST   /apps/porter/api/fact/<id|new>        <- {in, text}, or DELETE
 ::    POST   /apps/porter/api/alerts/<ship|off>    who hears when something's wrong
-::    POST   /apps/porter/api/body           <- {on, where, how, roam}
+::    POST   /apps/porter/api/body           <- {on, where, how, roam, who}
 ::
 ::  our body in a glurff, a browser logged in as us:
-::    POST   /apps/porter/api/body/here      <- {rev, rooms, room, with, said}
+::    POST   /apps/porter/api/body/here      <- {rev, rooms, room, with, scene, said}
 ::                                           -> what to do, held until it's news
-::    POST   /apps/porter/api/body/heard     <- {who, id, room, text}, room chat
+::    POST   /apps/porter/api/body/heard     <- {who, id, room, text, scene}, room chat
 ::
 ::  the worker, with "authorization: Bearer <key>":
 ::    POST   /porter/poll       <- {model, tools: [{name, about}], zone, watch}
@@ -37,7 +37,7 @@
 ::    POST   /porter/done/<id>  <- {text, story, tokens, model} or {error}
 ::
 ::    POST   /porter/mind/<id>  held until the job is gone (410), or 204 after a while
-::    POST   /porter/act/<id>   <- {do, ..}, a plan or a fact, from inside a job
+::    POST   /porter/act/<id>   <- {do, ..}, a plan, a fact or a move, from inside a job
 ::    POST   /porter/alerts     <- {now: {key: text}}, all that's wrong right now
 ::
 ::  tools run beside the model; we only say which of them a job may use. skills
@@ -48,7 +48,7 @@
 ::
 /+  default-agent, dbug, server, fresh
 |%
-+$  versioned-state  $%(state-0 state-1 state-2 state-3 state-4 state-5)
++$  versioned-state  $%(state-0 state-1 state-2 state-3 state-4 state-5 state-6)
 +$  turn-of  [who=?(%user %assistant) text=@t]
 +$  job
   $:  id=@ud
@@ -79,10 +79,19 @@
 +$  skill  [when=@t text=@t =reach]
 +$  conf   [prompt=@t max=@ud keep=@ud]
 ::  our body, if it has one. where is the room it keeps to, '' for the open area
+::  and '*' for one after another. who is the one to follow, or else the nearest.
+::  pin isn't 0 if it should stay right where it was when it got that order.
+::  scene is what's around it, in words for the model
 ::
 +$  how    ?(%wander %stay %follow)
 +$  words  [id=@ud room=@t to=@t text=@t came=@da]
 +$  figure
+  $:  who=(unit ship)
+      pin=@ud
+      scene=@t
+      figure-5
+  ==
++$  figure-5
   $:  on=?
       where=@t
       =how
@@ -94,7 +103,8 @@
       held=(unit [eyre-id=@ta rev=@ud])
       say=(list words)                     ::  to be said in a room, oldest first
   ==
-+$  state-5  [%5 =figure minding=(unit [id=@ud eyre-id=@ta]) body]
++$  state-6  [%6 =figure minding=(unit [id=@ud eyre-id=@ta]) body]
++$  state-5  [%5 figure=figure-5 minding=(unit [id=@ud eyre-id=@ta]) body]
 +$  state-4  [%4 minding=(unit [id=@ud eyre-id=@ta]) body]  ::  the open request about a job
 +$  state-3  [%3 body]
 +$  body
@@ -203,7 +213,7 @@
 ++  max-wait   5
 ++  max-tries  3
 ++  quiet      ~m20
-++  first-figure  `figure`[& '' %wander 5 ~ '' ~ *@da ~ ~]
+++  first-figure  `figure`[~ 0 '' & '' %wander 5 ~ '' ~ *@da ~ ~]
 ++  first-conf
   ^-  conf
   :+  'You are a helpful assistant in a chat app. Answer plainly and keep it short unless asked for more.'
@@ -211,7 +221,7 @@
   12
 --
 %-  agent:dbug
-=|  state-5
+=|  state-6
 =*  state  -
 ^-  agent:gall
 =<
@@ -263,8 +273,14 @@
       jobs  (turn jobs.was |=(j=job-2 `job`[id.j ship.j in.j text.j msg.j top.j came.j taken.j tries.j used.j ~]))
     ==
   =?  was  ?=(%3 -.was)  [%4 ~ +.was]
-  =?  was  ?=(%4 -.was)  [%5 first-figure +.was]
-  ?>  ?=(%5 -.was)
+  =?  was  ?=(%4 -.was)  [%5 `figure-5`[& '' %wander 5 ~ '' ~ *@da ~ ~] +.was]
+  =?  was  ?=(%5 -.was)
+    ::  whoever has a body running may steer it by asking
+    ::
+    =/  old=body  +>+.was
+    =?  tools.old  !=(*@da seen.figure.was)  (~(put by tools.old) 'Body' %all)
+    [%6 [~ 0 '' figure.was] minding.was old]
+  ?>  ?=(%6 -.was)
   =.  state  was
   =^  cards  state  abet:listen:cor
   [cards this]
@@ -606,6 +622,11 @@
     =.  chats  (~(del by chats) (place who in))
     =.  recent  (~(del by recent) (place who in))
     (send who in (spot in id top) (plain 'Starting over.'))
+  =/  to   (order said)
+  =/  may  (~(gut by tools) 'Body' %off)
+  ?:  &(?=(^ to) awake ?:((private in) !?=(%off may) ?=(%all may)))
+    =^  res  cor  (go who u.to)
+    (send who in (spot in id top) (plain ?:(?=(%& -.res) p.res 'I can\'t do that right now.')))
   =/  waiting  (lent (skim jobs |=(j=job =(ship.j who))))
   ?:  (gte waiting max-wait)
     (send who in (spot in id top) (plain 'I still have five of your messages to answer. Try again after those.'))
@@ -763,6 +784,8 @@
         where+s+where.figure
         how+s+how.figure
         roam+(numb roam.figure)
+        who+?~(who.figure ~ (ship-json u.who.figure))
+        pin+(numb pin.figure)
         asked+?~(who ~ (ship-json u.who))
         friends+a+(turn ~(tap in allow) ship-json)
         :-  'say'
@@ -793,17 +816,115 @@
     %=  figure
       seen   now.bowl
       room   (end [3 100] (str (get json 'room')))
+      scene  (look json)
       with   (murn (scag 50 (arr (get json 'with'))) |=(j=^json (slaw %p (str j))))
       held   `[eyre-id (num (get json 'rev'))]
       say    %+  skip  say.figure
              |=(w=words |((lien said |=(n=@ud =(n id.w))) (gth now.bowl (add came.w ~m5))))
-      spots  %+  murn  (scag 100 (arr (get json 'rooms')))
+      spots  =;  now  ?~(now spots.figure now)
+             %+  murn  (scag 100 (arr (get json 'rooms')))
              |=  j=^json
              =/  id  (str (get j 'id'))
              ?:  |(=('' id) (gth (met 3 id) 100))  ~
              `[id (end [3 100] (str (get j 'name')))]
     ==
   (emit (wait /body/[eyre-id] hold-for))
+::
+++  look
+  |=  =json
+  =/  scene  (str (get json 'scene'))
+  ?:((gth (met 3 scene) 8.000) '' scene)
+::
+++  awake  (lth (sub now.bowl (min now.bowl seen.figure)) ~s75)
+::  +around: for the model, where our body is
+::
+++  around
+  ^-  @t
+  ?.  awake  ''
+  ?.  on.figure  '\0a\0a[Not from them, but from your own body: it isn\'t in the Glurff now, it has left.]'
+  ?:  =('' scene.figure)  '\0a\0a[Not from them, but from your own body: it isn\'t in the Glurff at the moment, so you can\'t see what\'s there.]'
+  (rap 3 '\0a\0a[Not from them, but what you see through your own body right now. It\'s up to date, so no tool is needed for it, and only of use if it matters for the answer. ' scene.figure ']' ~)
+::  +find-room: by id or name, or by part of a name
+::
+++  find-room
+  |=  name=@t
+  ^-  (unit [id=@t name=@t])
+  =/  low  |=(t=@t =/(c (cass (trip t)) ?:(?=([%'%' *] c) t.c c)))
+  =/  want  (low name)
+  ?~  want  ~
+  =/  same  (skim spots.figure |=([id=@t n=@t] |(=(id name) =(want (low n)))))
+  ?^  same  `i.same
+  =/  part  (skim spots.figure |=([id=@t n=@t] ?=(^ (find want (low n)))))
+  ?~(part ~ `i.part)
+::  +go: an order for our body. what to say to it, or an error
+::
+++  go
+  |=  [who=ship act=@t name=@t]
+  ^-  [(each @t @ud) _cor]
+  ?.  awake  [[%| 409] cor]
+  =/  to=(unit [id=@t name=@t])
+    ?:  =('' name)  `['' '']
+    ?:  =('open area' name)  `['' 'the open area']
+    ?:  =('room to room' name)  `['*' 'one room after another']
+    (find-room name)
+  ?~  to  [[%| 404] cor]
+  =/  out  =('' scene.figure)
+  =/  say
+    |=  text=@t
+    ^-  (each @t @ud)
+    [%& ?.(out text (cat 3 text ' I\'m not in the Glurff at the moment though, so that\'s for when I am.'))]
+  ?+    act  [[%| 400] cor]
+      %follow
+    [(say 'Right behind you.') cor(figure figure(on &, how %follow, who `who, pin 0))]
+  ::
+      %wait
+    :-  (say 'Staying here.')
+    cor(next +(next), figure figure(on &, how %stay, where room.figure, pin next))
+  ::
+      %go
+    ?:  =('' name)  [[%| 404] cor]
+    =/  how  ?:(|(?=(%follow how.figure) =('*' id.u.to)) %wander how.figure)
+    [(say (rap 3 'On my way to ' name.u.to '.' ~)) cor(figure figure(on &, where id.u.to, how how, pin 0))]
+  ::
+      %wander
+    =/  here  ?:(|(?=(%follow how.figure) !=(0 pin.figure)) room.figure where.figure)
+    [(say 'Off for a wander.') cor(figure figure(on &, how %wander, pin 0, where ?:(=('' name) here id.u.to)))]
+  ::
+      %leave   [[%& 'Heading home.'] cor(figure figure(on |))]
+      %return  [[%& 'Coming back, give me half a minute.'] cor(figure figure(on &))]
+  ==
+::  +do-move: the model was asked to go somewhere
+::
+++  do-move
+  |=  [eyre-id=@ta =job =json]
+  ^+  cor
+  =^  res  cor  (go ship.job (str (get json 'how')) (str (get json 'room')))
+  ?:  ?=(%| -.res)  (code eyre-id p.res)
+  (give eyre-id (json-response:gen:server (pairs:enjs:format ~[done+s+p.res])))
+::  +order: is this plainly an order? then it needs no model, which can take
+::  half a minute. anything put less plainly is the model's to work out
+::
+++  order
+  |=  said=@t
+  ^-  (unit [act=@t name=@t])
+  =/  t=tape  (trip said)
+  =.  t  |-(?~(t ~ ?.((lien ".!?, " |=(c=@ =(c (rear t)))) t $(t (snip `tape`t)))))
+  =/  cut   |=([a=tape t=tape] ?.(=(a (scag (lent a) t)) t (slag (lent a) t)))
+  =/  tail  |=([a=tape t=tape] (flop (cut (flop a) (flop t))))
+  =.  t  (tail " please" (cut "please " t))
+  =/  is  |=(l=(list tape) (lien l |=(a=tape =(a t))))
+  ?:  (is "follow me" "follow" "come with me" "come here" ~)  `['follow' '']
+  ?:  (is "wait here" "wait" "stay here" "stay" "stop following me" "stop following" ~)  `['wait' '']
+  ?:  (is "wander" "wander around" "walk around" ~)  `['wander' '']
+  ?:  (is "go home" "leave" ~)  `['leave' '']
+  ?:  (is "come back" ~)  `[?:(on.figure 'follow' 'return') '']
+  ?:  (is "go room to room" "go from room to room" ~)  `['go' 'room to room']
+  ?.  =("go to " (scag 6 t))  ~
+  =/  name  (cut "the " (slag 6 t))
+  ?:  =("open area" name)  `['go' 'open area']
+  =/  low  |=(a=@t (cut "%" (cass (trip a))))
+  =/  all  (skim spots.figure |=([id=@t n=@t] |(=((low n) (cut "%" name)) =((low n) (cut "%" (tail " room" name))))))
+  ?~(all ~ `['go' id.i.all])
 ::
 ++  body-heard
   |=  =json
@@ -812,6 +933,7 @@
   =/  who   (slaw %p (str (get json 'who')))
   =/  id    (end [3 100] (str (get json 'id')))
   =/  room  (end [3 100] (str (get json 'room')))
+  =.  figure  figure(scene (look json), room room, seen now.bowl)
   ?:  |(?=(~ who) =('' id) =('' room))  cor
   ?:  =(u.who our.bowl)  cor
   =/  said  (called our.bowl (no-pics (str (get json 'text'))))
@@ -835,7 +957,9 @@
       where+s+where.figure
       how+s+how.figure
       roam+(numb roam.figure)
-      here+b+(lth (sub now.bowl (min now.bowl seen.figure)) ~s75)
+      who+?~(who.figure ~ (ship-json u.who.figure))
+      here+b+awake
+      out+b+=('' scene.figure)
       room+s+room.figure
       with+a+(turn with.figure ship-json)
       spots+a+(turn spots.figure |=([id=@t name=@t] (pairs ~[id+s+id name+s+name])))
@@ -881,7 +1005,7 @@
   %-  pairs
   :~  id+(numb id.job)
       max+(numb max.conf)
-      tools+a+(murn ~(tap by tools) |=([name=@t =reach] ?.((may reach) ~ `s+name)))
+      tools+a+(murn ~(tap by tools) |=([name=@t =reach] ?.(&((may reach) |(!=('Body' name) awake)) ~ `s+name)))
       :-  'skills'
       :-  %a
       %+  murn  ~(tap by skills)
@@ -905,9 +1029,17 @@
         %+  rap  3
         :~  prompt.conf  '\0a\0aYou are '  (scot %p our.bowl)
             ' on Urbit, talking with '  (scot %p ship.job)
-            ?:((private in.job) '.' ' in a group channel that others can read. You only see the messages that mention you.')
+            ?:  (private in.job)  '.'
+            ?:  (roomy in.job)
+              ' in the chat of the room you are in, where others can read. You only see the messages that mention you. Keep it short, like talk.'
+            ' in a group channel that others can read. You only see the messages that mention you.'
+            ?:  |(!awake =(~ spots.figure))  ''
+            (rap 3 '\0a\0aYou have a body in a Glurff, a shared world on Urbit where people walk around as little characters. Its rooms, by name: ' (join ', ' (turn spots.figure |=([@ n=@t] n))))
         ==
-      ~[(line 'user' ?.(=('' msg.job) text.job (cat 3 'It\'s time for something I scheduled earlier. Do it now, without mentioning the schedule: ' text.job)))]
+      ::  what's around changes all the time. last, so the model can reuse its
+      ::  work on what comes before
+      ::
+      ~[(line 'user' (cat 3 ?.(=('' msg.job) text.job (cat 3 'It\'s time for something I scheduled earlier. Do it now, without mentioning the schedule: ' text.job)) around))]
   ==
 ::  +poll: the worker is free. a job it still has out is one it dropped
 ::
@@ -1064,16 +1196,17 @@
   =/  what  (str (get json 'do'))
   =/  n     (num (get json 'id'))
   =/  spot  (place ship.job in.job)
-  =/  kit   ?:(?=(?(%note %unnote) what) 'Memory' 'Reminders')
+  =/  kit   ?:(?=(%move what) 'Body' ?:(?=(?(%note %unnote) what) 'Memory' 'Reminders'))
   =/  may   (~(gut by tools) kit %off)
   ::  a scheduled job that could make plans might never stop
   ::
-  ?:  ?|  =('' msg.job)
+  ?:  ?|  &(=('' msg.job) !=('Body' kit))
           ?=(%off may)
-          &(!(private in.job) !&(=('Memory' kit) ?=(%all may)))
+          &(!(private in.job) !&(!=('Reminders' kit) ?=(%all may)))
       ==
     (code eyre-id 403)
   ?+    what  (code eyre-id 400)
+      %move  (do-move eyre-id job json)
       %plan
     =/  new  (read-plan ship.job json)
     ?~  new  (code eyre-id 400)
@@ -1367,6 +1500,8 @@
         where  (end [3 100] (str (get body 'where')))
         how    to
         roam   roam
+        pin    0
+        who    (slaw %p (str (get body 'who')))
       ==
     (code eyre-id 204)
   ::
