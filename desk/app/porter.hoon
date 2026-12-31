@@ -23,6 +23,12 @@
 ::                                                 {ship, text, ask, once}, or DELETE
 ::    POST   /apps/porter/api/fact/<id|new>        <- {in, text}, or DELETE
 ::    POST   /apps/porter/api/alerts/<ship|off>    who hears when something's wrong
+::    POST   /apps/porter/api/body           <- {on, where, how, roam}
+::
+::  our body in a glurff, a browser logged in as us:
+::    POST   /apps/porter/api/body/here      <- {rev, rooms, room, with, said}
+::                                           -> what to do, held until it's news
+::    POST   /apps/porter/api/body/heard     <- {who, id, room, text}, room chat
 ::
 ::  the worker, with "authorization: Bearer <key>":
 ::    POST   /porter/poll       <- {model, tools: [{name, about}], zone, watch}
@@ -42,14 +48,15 @@
 ::
 /+  default-agent, dbug, server, fresh
 |%
-+$  versioned-state  $%(state-0 state-1 state-2 state-3 state-4)
++$  versioned-state  $%(state-0 state-1 state-2 state-3 state-4 state-5)
 +$  turn-of  [who=?(%user %assistant) text=@t]
 +$  job
   $:  id=@ud
       =ship
       in=@t                     ::  '' for a tlon dm, 'chat/~host/name' for a
                                 ::  channel, 'nolt/id' and 'note/id' for a dm
-                                ::  and a shared note in noltbook
+                                ::  and a shared note in noltbook, 'room/id' for
+                                ::  a room of the glurff our body is in
       text=@t
       msg=@t                    ::  tlon's id for the message
       top=(unit @t)             ::  the message whose thread it's in
@@ -71,6 +78,23 @@
 +$  reach  ?(%off %dm %all)     ::  nowhere, in dms, or in channels as well
 +$  skill  [when=@t text=@t =reach]
 +$  conf   [prompt=@t max=@ud keep=@ud]
+::  our body, if it has one. where is the room it keeps to, '' for the open area
+::
++$  how    ?(%wander %stay %follow)
++$  words  [id=@ud room=@t to=@t text=@t came=@da]
++$  figure
+  $:  on=?
+      where=@t
+      =how
+      roam=@ud
+      spots=(list [id=@t name=@t])
+      room=@t
+      with=(list ship)
+      seen=@da
+      held=(unit [eyre-id=@ta rev=@ud])
+      say=(list words)                     ::  to be said in a room, oldest first
+  ==
++$  state-5  [%5 =figure minding=(unit [id=@ud eyre-id=@ta]) body]
 +$  state-4  [%4 minding=(unit [id=@ud eyre-id=@ta]) body]  ::  the open request about a job
 +$  state-3  [%3 body]
 +$  body
@@ -179,6 +203,7 @@
 ++  max-wait   5
 ++  max-tries  3
 ++  quiet      ~m20
+++  first-figure  `figure`[& '' %wander 5 ~ '' ~ *@da ~ ~]
 ++  first-conf
   ^-  conf
   :+  'You are a helpful assistant in a chat app. Answer plainly and keep it short unless asked for more.'
@@ -186,7 +211,7 @@
   12
 --
 %-  agent:dbug
-=|  state-4
+=|  state-5
 =*  state  -
 ^-  agent:gall
 =<
@@ -198,7 +223,8 @@
   ^-  (quip card _this)
   ::  a moon starts out open to its parent, anything else to nobody
   ::
-  =.  conf  first-conf
+  =.  conf    first-conf
+  =.  figure  first-figure
   =?  allow  ?=(%earl (clan:title our.bowl))
     (~(put in allow) (sein:title our.bowl now.bowl our.bowl))
   =^  cards  state  abet:listen:cor
@@ -237,7 +263,8 @@
       jobs  (turn jobs.was |=(j=job-2 `job`[id.j ship.j in.j text.j msg.j top.j came.j taken.j tries.j used.j ~]))
     ==
   =?  was  ?=(%3 -.was)  [%4 ~ +.was]
-  ?>  ?=(%4 -.was)
+  =?  was  ?=(%4 -.was)  [%5 first-figure +.was]
+  ?>  ?=(%5 -.was)
   =.  state  was
   =^  cards  state  abet:listen:cor
   [cards this]
@@ -260,6 +287,7 @@
   ?.  ?=([%http-response @ ~] path)  `this
   =?  held  =(held `i.t.path)  ~
   =?  minding  &(?=(^ minding) =(eyre-id.u.minding i.t.path))  ~
+  =?  held.figure  &(?=(^ held.figure) =(eyre-id.u.held.figure i.t.path))  ~
   `this
 ++  on-agent
   |=  [=wire =sign:agent:gall]
@@ -314,6 +342,13 @@
     :_  this(minding ~)
     (give-simple-payload:app:server i.t.wire [[204 ~] ~])
   ::
+      [%body @ ~]
+    =/  line  held.figure
+    ?~  line  `this
+    ?.  =(eyre-id.u.line i.t.wire)  `this
+    :_  this(held.figure ~)
+    (give-simple-payload:app:server i.t.wire [[204 ~] ~])
+  ::
       [%plan ~]
     =^  cards  state  abet:ring:cor
     [cards this]
@@ -328,7 +363,9 @@
 ::
 |_  [=bowl:gall dek=(list card)]
 +*  cor  .
-++  abet  [(flop dek) state]
+++  abet
+  =.  cor  steer
+  [(flop dek) state]
 ++  emit  |=(=card cor(dek [card dek]))
 ++  emil  |=(cards=(list card) cor(dek (weld (flop cards) dek)))
 ++  wait  |=([=wire for=@dr] `card`[%pass wire %arvo %b %wait (add now.bowl for)])
@@ -659,6 +696,7 @@
   |=  [who=ship in=@t top=(unit @t) story=json]
   ^+  cor
   ?:  (noted in)  (send-note who in top story)
+  ?:  (roomy in)  (send-room who in top story)
   =,  enjs:format
   ::  tlon counts in milliseconds, and an id must never repeat
   ::
@@ -696,9 +734,9 @@
 ++  eyes
   |=  [=job face=(unit @t)]
   ^+  cor
-  ::  noltbook has no reactions
+  ::  noltbook and glurff's rooms have no reactions
   ::
-  ?:  |(=('' msg.job) (noted in.job))  cor
+  ?:  |(=('' msg.job) (noted in.job) (roomy in.job))  cor
   =,  enjs:format
   =/  me  (ship-json our.bowl)
   ?:  =('' in.job)
@@ -707,6 +745,101 @@
   =/  who=(list [@t json])  ~[id+s+msg.job ship+me]
   ?~  face  (act ship.job in.job top.job msg.job 'del-react' (pairs who))
   (act ship.job in.job top.job msg.job 'add-react' (pairs [react+s+u.face who]))
+::
+::  |body
+::
+++  roomy  |=(in=@t =('room/' (end [3 5] in)))
+::  +orders: what our body should know. rev changes when any of it does
+::
+++  orders
+  ^-  [rev=@ud =json]
+  =/  who=(unit ship)
+    =/  j  (skim jobs |=(j=job &(!=('' msg.j) |((noted in.j) (roomy in.j)))))
+    ?~(j ~ `ship.i.j)
+  =,  enjs:format
+  =/  =json
+    %-  pairs
+    :~  on+b+on.figure
+        where+s+where.figure
+        how+s+how.figure
+        roam+(numb roam.figure)
+        asked+?~(who ~ (ship-json u.who))
+        friends+a+(turn ~(tap in allow) ship-json)
+        :-  'say'
+        :-  %a
+        %+  turn  say.figure
+        |=(w=words (pairs ~[id+(numb id.w) room+s+room.w to+s+to.w text+s+text.w]))
+    ==
+  =/  rev=@ud  (mug json)
+  [rev (pairs ~[rev+(numb rev) orders+json])]
+::  +steer: answer our body's open request once there's something new in it
+::
+++  steer
+  ^+  cor
+  =/  line  held.figure
+  ?~  line  cor
+  =/  now  orders
+  ?:  =(rev.now rev.u.line)  cor
+  =.  held.figure  ~
+  (give eyre-id.u.line (json-response:gen:server json.now))
+::
+++  body-here
+  |=  [eyre-id=@ta =json]
+  ^+  cor
+  =/  said  (turn (scag 50 (arr (get json 'said'))) num)
+  =/  line  held.figure
+  =?  cor  ?=(^ line)  (code eyre-id.u.line 204)
+  =.  figure
+    %=  figure
+      seen   now.bowl
+      room   (end [3 100] (str (get json 'room')))
+      with   (murn (scag 50 (arr (get json 'with'))) |=(j=^json (slaw %p (str j))))
+      held   `[eyre-id (num (get json 'rev'))]
+      say    %+  skip  say.figure
+             |=(w=words |((lien said |=(n=@ud =(n id.w))) (gth now.bowl (add came.w ~m5))))
+      spots  %+  murn  (scag 100 (arr (get json 'rooms')))
+             |=  j=^json
+             =/  id  (str (get j 'id'))
+             ?:  |(=('' id) (gth (met 3 id) 100))  ~
+             `[id (end [3 100] (str (get j 'name')))]
+    ==
+  (emit (wait /body/[eyre-id] hold-for))
+::
+++  body-heard
+  |=  =json
+  ^+  cor
+  ?.  rooms  cor
+  =/  who   (slaw %p (str (get json 'who')))
+  =/  id    (end [3 100] (str (get json 'id')))
+  =/  room  (end [3 100] (str (get json 'room')))
+  ?:  |(?=(~ who) =('' id) =('' room))  cor
+  ?:  =(u.who our.bowl)  cor
+  =/  said  (called our.bowl (no-pics (str (get json 'text'))))
+  ?~  said  cor
+  (take-message u.who (cat 3 'room/' room) id ~ u.said ~)
+::
+++  send-room
+  |=  [who=ship in=@t top=(unit @t) story=json]
+  ^+  cor
+  =/  text  (rap 3 '@' (scot %p who) ' ' (trim-text (story-text story)) ~)
+  =.  say.figure
+    (scag 20 (snoc say.figure [next (rsh [3 5] in) (fall top '') text now.bowl]))
+  cor(next +(next))
+::
+++  figure-json
+  ^-  json
+  =,  enjs:format
+  ?:  =(*@da seen.figure)  ~
+  %-  pairs
+  :~  on+b+on.figure
+      where+s+where.figure
+      how+s+how.figure
+      roam+(numb roam.figure)
+      here+b+(lth (sub now.bowl (min now.bowl seen.figure)) ~s75)
+      room+s+room.figure
+      with+a+(turn with.figure ship-json)
+      spots+a+(turn spots.figure |=([id=@t name=@t] (pairs ~[id+s+id name+s+name])))
+  ==
 ::
 ::  |work
 ::
@@ -1122,9 +1255,9 @@
     ==
   =?  recent  ?=(^ pics.job)
     (~(put by recent) (place ship.job in.job) [now.bowl pics.job])
-  ::  noltbook shows text as it is, so there it goes without formatting
+  ::  noltbook and glurff show text as it is, so there it goes without formatting
   ::
-  ?:  (noted in.job)
+  ?:  |((noted in.job) (roomy in.job))
     =/  flat  (str (get json 'plain'))
     (send ship.job in.job (spot in.job msg.job top.job) (plain ?:(=('' flat) text flat)))
   ::  the worker's formatting if tlon can read it, otherwise plain
@@ -1223,6 +1356,23 @@
       [%api %rooms ?(%on %off) ~]
     =.  rooms  =(%on i.t.t.site)
     (code eyre-id 204)
+  ::
+      [%api %body ~]
+    =/  to    (str (get body 'how'))
+    =/  roam  (num (get body 'roam'))
+    ?.  &(?=(how to) (gte roam 1) (lte roam 20))  (code eyre-id 400)
+    =.  figure
+      %=  figure
+        on     =([%b &] (get body 'on'))
+        where  (end [3 100] (str (get body 'where')))
+        how    to
+        roam   roam
+      ==
+    (code eyre-id 204)
+  ::
+      [%api %body %here ~]   (body-here eyre-id body)
+      [%api %body %heard ~]  =.  cor  (body-heard body)
+                             (code eyre-id 204)
   ::
       [%api %conf ~]
     =/  max   (num (get body 'max'))
@@ -1350,6 +1500,7 @@
       tlon+b+&((~(has by wex.bowl) [/tlon our.bowl %chat]) (~(has by wex.bowl) [/tlon/channels our.bowl %channels]))
       noltbook+b+&((tlon-up %noltbook) (~(has by wex.bowl) [/noltbook our.bowl %noltbook]))
       names+note-names
+      body+figure-json
       online+b+online
       seen+?:(=(*@da seen) ~ (when seen))
       model+s+model
@@ -1419,13 +1570,16 @@
 ::
 ++  note-names
   ^-  json
+  =/  halls=(list [@t json])  (turn spots.figure |=([id=@t name=@t] [(cat 3 'room/' id) s+name]))
   =/  ins=(set @t)
     %-  sy
     %+  skim  :(weld ~(tap in ~(key by chats)) (turn log |=(e=entry in.e)) (turn jobs |=(j=job in.j)))
     |=(in=@t =('note/' (end [3 5] in)))
-  ?:  |(=(~ ins) !(tlon-up %noltbook))  [%o ~]
+  ?:  |(=(~ ins) !(tlon-up %noltbook))  (pairs:enjs:format halls)
   =/  kinds  (~(gas by *(map @t @t)) .^((list [@t @t]) %gx (weld nolt /note-ids/noun)))
   %-  pairs:enjs:format
+  %+  weld  halls
+  ^-  (list [@t json])
   %+  murn  ~(tap in ins)
   |=  in=@t
   =/  nid  (rsh [3 5] in)

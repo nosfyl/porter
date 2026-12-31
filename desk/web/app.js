@@ -13,9 +13,9 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], two = n => Strin
 const clock = at => two(Math.floor(at / 60)) + ':' + two(at % 60);
 const often = d => d.length === 7 ? 'Daily' : d.join() === '1,2,3,4,5' ? 'Weekdays' : d.map(x => DAYS[x]).join(' ');
 const due = p => p.days ? often([...p.days].sort()) + ' ' + clock(p.at) : new Date(p.next).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-const place = c => !c ? 'All DMs' : c[0] === '~' ? c : room(c), noted = c => c.startsWith('note/');
+const place = c => !c ? 'All DMs' : c[0] === '~' ? c : room(c), noted = c => /^(note|room)\//.test(c);
 const pick = (label, now, all, go) => h('select', { ariaLabel: label, onchange: go && (e => go(e.target.value)) }, all.map(([v, name]) => h('option', { value: v, defaultSelected: v === now }, name)));
-const room = c => noted(c) ? S.names[c] || 'Noltbook note' : c.split('/').slice(1).join('/');
+const room = c => noted(c) ? S.names[c] || (c[0] === 'r' ? 'Glurff room' : 'Noltbook note') : c.split('/').slice(1).join('/');
 const from = x => [x.ship, x.in ? h('small', { title: x.in }, ' ' + (x.in.startsWith('nolt/') ? 'Noltbook' : noted(x.in) ? room(x.in) : x.in.split('/')[2])) : null];
 const ago = ms => span((Date.now() - ms) / 1000) + ' ago';
 async function call(method, path, body) {
@@ -51,6 +51,13 @@ function draw() {
     h('button', { onclick: () => ask(`Stop answering ${a.ship}?`, 'Remove', () => act('DELETE', 'allow/' + a.ship)) }, 'Remove'))));
   put('rooms', [h('div', { className: 'ln' }, h('span', { title: 'Only ships on the list, and only when they mention it' }, 'Mentions in channels and notes'), h('button', { onclick: () => act('POST', 'rooms/' + (S.rooms ? 'off' : 'on')) }, S.rooms ? 'On' : 'Off')),
     ...S.channels.map(c => h('div', { className: 'ln' }, h('span', { title: c.in }, room(c.in)), h('button', { onclick: () => ask(`Forget the chat in ${room(c.in)}? The messages themselves stay.`, 'Forget', () => act('POST', 'forget', { in: c.in })) }, 'Forget chat')))]);
+  const b = S.body, move = o => act('POST', 'body', { on: b.on, where: b.where, how: b.how, roam: b.roam, ...o });
+  put('body', b ? [
+    h('div', { className: 'ln' }, h('span', { className: b.on && !b.here ? 'bad' : '', title: b.with.join(' ') || 'Alone' }, !b.on ? 'Body at home' : !b.here ? 'Body isn\'t running' : 'Body in ' + ((b.spots.find(r => r.id === b.room) || {}).name || 'the open area'), b.on && b.here && b.with.length ? h('small', {}, ` with ${b.with.length}`) : null), h('button', { onclick: () => move({ on: !b.on }) }, b.on ? 'Send home' : 'Bring in')),
+    b.on ? h('div', { className: 'ln' },
+      pick('Where', b.where, [['', 'Open area'], ...b.spots.map(r => [r.id, r.name]), ...(b.where && !b.spots.some(r => r.id === b.where) ? [[b.where, b.where]] : [])], where => move({ where })),
+      pick('What it does', b.how, [['wander', 'Wander'], ['stay', 'Stand still'], ['follow', 'Follow']], how => move({ how })),
+      pick('How far', String(b.roam), [['2', 'Close'], ['5', 'Around'], ['12', 'Far']], roam => move({ roam: +roam }))) : null].filter(Boolean) : []);
   put('knocks', S.knocks.map(k => h('div', { className: 'ln' }, h('span', {}, k.ship), h('span', { title: 'Messages that got no answer' }, `${k.n} ignored`), h('button', { onclick: () => act('POST', 'allow/' + k.ship) }, 'Allow'))));
   put('tools', S.tools.map(x => h('div', { className: 'ln' }, h('span', { title: x.about }, x.name), reach(x.name, x.reach, v => act('POST', 'tool/' + v, { name: x.name })))));
   put('plans', [...S.plans.map(p => h('div', { className: 'ln' }, h('button', { className: 'name', title: `${p.ask ? 'Asks the model' : 'Reminder'}, to ${p.ship}, next ${new Date(p.next).toLocaleString()}`, onclick: () => plan(p) }, p.text), h('span', {}, due(p)))),

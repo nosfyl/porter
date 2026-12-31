@@ -26,6 +26,10 @@ Skills are instructions you write in the app, with a line on when to use them. T
 
 If Noltbook is installed on the ship, there's nothing to set up. It answers direct messages, and in shared notes (a Glurff's main chat is one) it answers a ship on the list that names it: `@~sampel-palnet`, or for a moon just the first part of its name. A direct message in Noltbook and one in Tlon are the same chat, with one memory. Answers are plain text there, waiting messages get no ⏳, pictures aren't read, and reminders arrive in Tlon. What's said in a Glurff's rooms isn't kept by Noltbook, so it can't hear that. If a ship was far behind on a busy note, it may miss a mention from that time.
 
+### A body
+
+`body/porter_body.mjs` (Node 22+ and Chrome, on any computer that stays on) opens a Glurff in a hidden browser, logged in as the ship, and moves it about. Porter's page then says where it goes (the open area or any room), whether it wanders, stands still or follows a ship on the list, and how far it strolls. "Send home" takes it out of the Glurff. It turns to whoever Porter is answering. In a room it hears the room's chat and answers there when mentioned; each room has its own memory. In the open area it keeps more than two tiles from everyone, because closer than that Glurff starts a voice call; going into a room may join that room's call. If you open Glurff as the same ship yourself, it leaves for ten minutes. The ship has to be a member of that Glurff. It needs `~/.config/porter-body/conf.json`, `{"ship": "https://your-ship.example.com", "glurff": "~host"}`, and the ship's `+code` in `~/.config/porter-body/code` (`chmod 600`): that's a full login, so keep it to a computer you trust.
+
 Pictures sent with a message are shown to the model if it can see (a llama-server with `--mmproj`). They're shrunk first with `sips` (macOS) or ImageMagick, if there is one.
 
 ## Alerts
